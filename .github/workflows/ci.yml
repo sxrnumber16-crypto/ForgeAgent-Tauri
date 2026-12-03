@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: typecheck + tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck (core + UI)
+        run: bun run typecheck
+
+      - name: Build the UI
+        run: bun run build:ui
+
+      - name: Run the test suite
+        run: bun test
+
+      - name: Compile the sidecar (proves the bundle builds)
+        if: runner.os == 'Linux'
+        run: bun run build:sidecar
+
+  shell:
+    name: Tauri shell compiles
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies + build UI
+        run: |
+          bun install --frozen-lockfile
+          bun run build:ui
+
+      - name: Build the Windows sidecar binary
+        run: bun build --compile --target bun-windows-x64 src/server/main.ts --outfile src-tauri/binaries/forgeagent-server-x86_64-pc-windows-msvc.exe
+
+      - name: Typecheck the Rust shell (no bundle)
+        working-directory: src-tauri
+        run: cargo check --release

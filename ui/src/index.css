@@ -1,0 +1,76 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-system, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace;
+
+  --color-ink-950: #0c0d10;
+  --color-ink-900: #121317;
+  --color-ink-850: #17191f;
+  --color-ink-800: #1d2026;
+  --color-ink-750: #23262e;
+  --color-ink-700: #2b2f38;
+  --color-ink-600: #3a3f4b;
+  --color-ink-400: #9aa1af;
+  --color-ink-300: #c3c9d4;
+  --color-ink-200: #dde1e8;
+  --color-ink-100: #eef0f4;
+
+  --color-ember-300: #ffb37a;
+  --color-ember-400: #ff9a4d;
+  --color-ember-500: #f97e1e;
+  --color-ember-600: #e06c0b;
+
+  --color-mint-400: #4ade80;
+  --color-rose-400: #fb7185;
+  --color-sky-400: #38bdf8;
+  --color-gold-400: #fbbf24;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  @apply bg-ink-950 text-ink-100 font-sans antialiased;
+}
+
+html[data-theme="light"] body {
+  @apply bg-ink-100 text-ink-900;
+}
+
+/* Thin scrollbars that match the chrome. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-ink-600) transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--color-ink-600);
+  border-radius: 4px;
+}
+
+.diff-add {
+  background: rgba(74, 222, 128, 0.12);
+}
+.diff-del {
+  background: rgba(251, 113, 133, 0.12);
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.pulse-dot {
+  animation: pulse-dot 1.2s ease-in-out infinite;
+}

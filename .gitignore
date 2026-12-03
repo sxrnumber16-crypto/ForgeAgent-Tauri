@@ -1,0 +1,10 @@
+node_modules/
+dist/
+ui/dist/
+release/
+.forgeagent/
+*.sqlite
+*.sqlite-*
+src-tauri/target/
+src-tauri/gen/
+.DS_Store
