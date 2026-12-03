@@ -1,1 +1,46 @@
-{"bin":{"forgeagent":"src/cli/main.ts"},"dependencies":{"diff":"^8.0.4","hono":"^4.6.14","zod":"^3.24.1"},"description":"ForgeAgent rebuilt on the OpenCode stack — Bun + TypeScript core server (Hono), SolidJS UI, Tauri desktop shell.","devDependencies":{"@tailwindcss/vite":"^4.0.0","@types/bun":"^1.1.14","prettier":"^3.4.2","solid-js":"^1.9.3","tailwindcss":"^4.0.0","typescript":"^5.7.3","vite":"^6.0.7","vite-plugin-solid":"^2.11.0"},"license":"UNLICENSED","name":"forgeagent-tauri","prettier":{"printWidth":100,"singleQuote":false,"trailingComma":"all"},"private":true,"scripts":{"build:sidecar":"bun build --compile --minify src/server/main.ts --outfile dist/forgeagent-server","build:ui":"vite build --config ui/vite.config.ts","cli":"bun run src/cli/main.ts","dev:server":"bun run --watch src/server/main.ts","dev:ui":"vite --config ui/vite.config.ts","format":"prettier --write \"src/**/*.{ts,tsx}\" \"ui/src/**/*.{ts,tsx}\" \"tests/**/*.ts\" \"*.json\" \"*.ts\" \".github/**/*.yml\"","format:check":"prettier --check \"src/**/*.{ts,tsx}\" \"ui/src/**/*.{ts,tsx}\" \"tests/**/*.ts\" \"*.json\" \"*.ts\" \".github/**/*.yml\"","serve":"bun run src/server/main.ts","test":"bun test","typecheck":"tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.ui.json"},"type":"module","version":"1.0.1"}
+{
+  "bin": {
+    "forgeagent": "src/cli/main.ts"
+  },
+  "dependencies": {
+    "diff": "^8.0.4",
+    "dompurify": "^3.5.1",
+    "highlight.js": "^11.12.0",
+    "hono": "^4.6.14",
+    "marked": "^18.4.0",
+    "zod": "^3.24.1"
+  },
+  "description": "ForgeAgent rebuilt on the OpenCode stack — Bun + TypeScript core server (Hono), SolidJS UI, Tauri desktop shell.",
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.0",
+    "@types/bun": "^1.1.14",
+    "prettier": "^3.4.2",
+    "solid-js": "^1.9.3",
+    "tailwindcss": "^4.0.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.7",
+    "vite-plugin-solid": "^2.11.0"
+  },
+  "license": "UNLICENSED",
+  "name": "forgeagent-tauri",
+  "prettier": {
+    "printWidth": 100,
+    "singleQuote": false,
+    "trailingComma": "all"
+  },
+  "private": true,
+  "scripts": {
+    "build:sidecar": "bun build --compile --minify src/server/main.ts --outfile dist/forgeagent-server",
+    "build:ui": "vite build --config ui/vite.config.ts",
+    "cli": "bun run src/cli/main.ts",
+    "dev:server": "bun run --watch src/server/main.ts",
+    "dev:ui": "vite --config ui/vite.config.ts",
+    "format": "prettier --write \"src/**/*.{ts,tsx}\" \"ui/src/**/*.{ts,tsx}\" \"tests/**/*.ts\" \"*.json\" \"*.ts\" \".github/**/*.yml\"",
+    "format:check": "prettier --check \"src/**/*.{ts,tsx}\" \"ui/src/**/*.{ts,tsx}\" \"tests/**/*.ts\" \"*.json\" \"*.ts\" \".github/**/*.yml\"",
+    "serve": "bun run src/server/main.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.ui.json"
+  },
+  "type": "module",
+  "version": "1.1.0"
+}

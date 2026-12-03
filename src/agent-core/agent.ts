@@ -191,6 +191,16 @@ export class Agent {
        * "steer" pattern). Drained messages are announced as events.
        */
       pollSteering?: () => string[];
+      /**
+       * Step-boundary persistence hook (v1.1/Tauri): called with the
+       * live message list when the run starts (history + the new user
+       * message), after every completed tool step, and with the final
+       * assistant message appended. The host persists incrementally, so
+       * a run's transcript exists in the store WHILE it runs — a client
+       * that re-attaches mid-run (or after a crash) sees everything up
+       * to the last completed step, never an empty conversation.
+       */
+      onStep?: (messages: ChatMessage[]) => void;
     } = {},
   ): Promise<AgentResult> {
     const maxIterations = opts.maxIterations ?? LIMITS.maxAgentIterations;
@@ -280,6 +290,9 @@ export class Agent {
         });
       }
     }
+    // The run's starting state (post-compaction history + the new user
+    // message) is persistable from this moment on.
+    opts.onStep?.(messages);
     const toolCalls: Array<{ name: string; ok: boolean }> = [];
     let iterations = 0;
     // Repair-loop state: consecutive failed run_command results. A clean
@@ -387,6 +400,7 @@ export class Agent {
         const text = response.text ?? "";
         opts.onEvent?.({ type: "final", message: text });
         messages.push({ role: "assistant", content: text });
+        opts.onStep?.(messages);
         return done({
           finalText: text,
           iterations,
@@ -612,6 +626,9 @@ export class Agent {
           }
         }
       }
+      // Step boundary: the whole tool batch for this iteration is in
+      // the message list — the host persists it incrementally.
+      opts.onStep?.(messages);
     }
     return done({
       finalText: `Stopped after reaching the iteration limit (${maxIterations}). Work completed so far is in the tool results above; nothing further was executed.`,

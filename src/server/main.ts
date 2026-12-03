@@ -22,9 +22,9 @@ function readVersion(): string {
     const pkg = JSON.parse(
       readFileSync(join(import.meta.dir, "..", "..", "package.json"), "utf8"),
     ) as { version?: string };
-    return pkg.version ?? "1.0.1";
+    return pkg.version ?? "1.1.0";
   } catch {
-    return "1.0.1";
+    return "1.1.0";
   }
 }
 
@@ -87,6 +87,11 @@ export function startServer(opts: {
     version,
     ...(opts.token ? { token: opts.token } : {}),
     ...(resolveUiDir() ? { uiDir: resolveUiDir() as string } : {}),
+    // v1.1: a fresh SSE subscriber immediately receives any pending
+    // approval/question the live run is parked on.
+    onClientConnect: (send) => {
+      for (const p of service.pendingPushes()) send(p.channel, p.payload);
+    },
   });
 
   const hostname = opts.hostname ?? "127.0.0.1";

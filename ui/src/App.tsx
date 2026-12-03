@@ -1,10 +1,14 @@
 import { createEffect, createSignal, For, onMount, Show } from "solid-js";
-import { rpc } from "./api";
+import { onPush, rpc } from "./api";
 import type {
+  AgentDonePush,
   AppInfo,
+  ApprovalRequestPush,
   IpcSessionInfo,
   RecentWorkspace,
   ResumeData,
+  SessionLiveStatus,
+  SessionsStatusData,
   SettingsView,
   WorkspaceInfo,
 } from "../../src/service/api-types";
@@ -42,6 +46,7 @@ function Home(props: {
 }) {
   const [recents, setRecents] = createSignal<RecentWorkspace[]>([]);
   const [sessions, setSessions] = createSignal<IpcSessionInfo[]>([]);
+  const [liveStatus, setLiveStatus] = createSignal<Map<string, SessionLiveStatus>>(new Map());
   const [path, setPath] = createSignal("");
   const [error, setError] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
@@ -50,6 +55,8 @@ function Home(props: {
     try {
       setRecents(await rpc<RecentWorkspace[]>("workspace:recents"));
       setSessions(await rpc<IpcSessionInfo[]>("sessions:list"));
+      const st = await rpc<SessionsStatusData>("sessions:status");
+      setLiveStatus(new Map(st.sessions.map((s) => [s.sessionId, s])));
     } catch {
       // Home still renders; lists just stay empty.
     }
@@ -152,6 +159,17 @@ function Home(props: {
             <For each={sessions().slice(0, 12)}>
               {(s) => (
                 <div class="flex items-center gap-3 bg-ink-900 border border-ink-800 rounded-xl px-4 py-3">
+                  <Show when={liveStatus().get(s.id)?.status === "running"}>
+                    <span class="w-2 h-2 rounded-full bg-ember-400 pulse-dot shrink-0" title="Running" />
+                  </Show>
+                  <Show when={liveStatus().get(s.id)?.status === "needs_input"}>
+                    <span
+                      class="w-4 h-4 rounded-full bg-gold-400 text-ink-950 text-[10px] font-bold flex items-center justify-center shrink-0"
+                      title="Needs your input"
+                    >
+                      !
+                    </span>
+                  </Show>
                   <div class="min-w-0 flex-1">
                     <div class="font-medium truncate">{s.title ?? "Untitled session"}</div>
                     <div class="text-xs text-ink-400 font-mono truncate">
@@ -183,6 +201,13 @@ function Home(props: {
   );
 }
 
+interface Toast {
+  id: number;
+  title: string;
+  body: string;
+}
+let toastId = 1;
+
 export default function App() {
   const [view, setView] = createSignal<View>("home");
   const [workspace, setWorkspace] = createSignal<WorkspaceInfo | null>(null);
@@ -190,6 +215,36 @@ export default function App() {
   const [appInfo, setAppInfo] = createSignal<AppInfo | null>(null);
   const [resume, setResume] = createSignal<ResumeData | null>(null);
   const [settingsFrom, setSettingsFrom] = createSignal<View>("home");
+  const [settingsVisited, setSettingsVisited] = createSignal(false);
+  const [toasts, setToasts] = createSignal<Toast[]>([]);
+
+  // Toasts (v1.1): when a run finishes or parks on an approval while
+  // the user is NOT looking at the workspace (Settings open, Home, or
+  // the window unfocused), a toast bottom-right says so — clicking it
+  // jumps back to the session. Feedback never lands in the transcript.
+  const pushToast = (title: string, body: string) => {
+    const id = toastId++;
+    setToasts((prev) => [...prev.slice(-3), { id, title, body }]);
+    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 9000);
+  };
+  onMount(() => {
+    const offs = [
+      onPush<AgentDonePush>("agent:done", (p) => {
+        if (view() !== "workspace" || document.hidden) {
+          pushToast(
+            p.result.stopReason === "final" ? "Run finished" : `Run ended: ${p.result.stopReason}`,
+            (p.result.finalText || "").slice(0, 140),
+          );
+        }
+      }),
+      onPush<ApprovalRequestPush>("approval:request", (p) => {
+        if (view() !== "workspace" || document.hidden) {
+          pushToast("Approval needed", p.summary);
+        }
+      }),
+    ];
+    return () => offs.forEach((off) => off());
+  });
 
   const applyTheme = (theme: string | undefined) => {
     const root = document.documentElement;
@@ -248,24 +303,43 @@ export default function App() {
 
   const openSettings = () => {
     setSettingsFrom(view() === "settings" ? "home" : view());
+    setSettingsVisited(true);
     setView("settings");
   };
 
+  // v1.1: views are kept MOUNTED and only hidden — opening Settings
+  // (or Home) never unmounts the workspace, so navigation cannot
+  // destroy view state. The Workspace still re-attaches from the
+  // server on every mount, so a full webview reload is equally safe;
+  // this is defence in depth, not the fix itself. The keyed Show
+  // remounts Workspace only when a DIFFERENT workspace opens.
   return (
-    <Show
-      when={view() === "workspace" && workspace()}
-      fallback={
-        <Show
-          when={view() === "settings"}
-          fallback={
-            <Home
-              appInfo={appInfo()}
-              onOpen={openWorkspace}
-              onResume={resumeSession}
+    <>
+      <div class="h-full" style={{ display: view() === "home" ? undefined : "none" }}>
+        <Home
+          appInfo={appInfo()}
+          onOpen={openWorkspace}
+          onResume={resumeSession}
+          onSettings={openSettings}
+        />
+      </div>
+      <Show when={workspace()} keyed>
+        {(ws) => (
+          <div class="h-full" style={{ display: view() === "workspace" ? undefined : "none" }}>
+            <Workspace
+              workspace={ws}
+              settings={settings}
+              resume={resume}
+              onHome={() => setView("home")}
               onSettings={openSettings}
+              onWorkspaceChanged={(info) => setWorkspace(info)}
+              onSettingsChanged={() => void refreshSettings()}
             />
-          }
-        >
+          </div>
+        )}
+      </Show>
+      <Show when={settingsVisited()}>
+        <div class="h-full" style={{ display: view() === "settings" ? undefined : "none" }}>
           <Settings
             settings={settings}
             appInfo={appInfo()}
@@ -273,18 +347,28 @@ export default function App() {
             onSettingsChanged={() => void refreshSettings()}
             onResume={resumeSession}
           />
-        </Show>
-      }
-    >
-      <Workspace
-        workspace={workspace() as WorkspaceInfo}
-        settings={settings}
-        resume={resume}
-        onHome={() => setView("home")}
-        onSettings={openSettings}
-        onWorkspaceChanged={(info) => setWorkspace(info)}
-        onSettingsChanged={() => void refreshSettings()}
-      />
-    </Show>
+        </div>
+      </Show>
+
+      {/* Toasts, bottom-right (v1.1) */}
+      <Show when={toasts().length > 0}>
+        <div class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 w-[320px]">
+          <For each={toasts()}>
+            {(t) => (
+              <button
+                class="text-left bg-ink-850 border border-ink-600 rounded-xl px-3.5 py-2.5 shadow-2xl hover:bg-ink-800"
+                onClick={() => {
+                  setToasts((prev) => prev.filter((x) => x.id !== t.id));
+                  if (workspace()) setView("workspace");
+                }}
+              >
+                <div class="text-sm font-medium">{t.title}</div>
+                <div class="text-xs text-ink-400 truncate">{t.body}</div>
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+    </>
   );
 }

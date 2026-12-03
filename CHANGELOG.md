@@ -1,5 +1,64 @@
 # Changelog
 
+## [1.1.0] — 2026-12-03
+
+The "the run lives on the server, the view only attaches" release.
+v1.0.1 kept the transcript and live run state inside the workspace
+view, so opening Settings unmounted it — the conversation vanished
+and a run parked on an approval could never be answered (the approval
+had been broadcast exactly once, to a listener that no longer
+existed; Stop sent an undefined run id). All of that state is now
+server-owned and replayable:
+
+### Session lifecycle (the fix)
+
+- **Persisted event log**: every agent event (text deltas coalesced,
+  tool calls/results, plan updates, approval/question asked AND
+  answered, done, errors) is appended to a per-session SQLite event
+  table with a monotonic sequence number, as it happens. Session
+  messages are persisted incrementally at step boundaries, not only
+  when a run ends.
+- **Run-state snapshot RPCs**: `agent:status` (active run, pending
+  approval/question, plan, context) and `sessions:events(sessionId,
+  sinceSeq)` for replay; `sessions:status` gives every session's live
+  status for tabs and lists.
+- **Broker re-delivery**: a pending approval/question is queryable via
+  `agent:status` and re-emitted to every newly subscribed SSE client.
+  The no-timeout safety invariant is unchanged — a run waits as long
+  as it takes, and can always be answered.
+- **Client re-attach protocol**: the workspace rebuilds itself from
+  the server on every mount (messages → status → event replay → live),
+  with a sequence gate so replay and live pushes never double-apply,
+  and an epoch guard so a stale snapshot can never overwrite live
+  state. Views are also kept mounted-but-hidden across navigation.
+  Stop resolves an unknown run id via `agent:status` instead of
+  sending undefined.
+- **Resume fidelity**: restored transcripts include tool rows again.
+- Regression-proof: `tests/reattach.test.ts` replays the owner's
+  scenario at the server level (subscribers dropped mid-approval,
+  status queried, answered via RPC, full event replay asserted,
+  incremental persistence proven), and `ui-tests/reattach.mjs`
+  drives the real UI through Settings → Back with Playwright.
+
+### Interface
+
+- Assistant messages render as **Markdown with syntax-highlighted
+  code** (marked + DOMPurify + highlight.js); streaming deltas are
+  batched per animation frame.
+- **Per-tool rows**: one-line summary + status + duration, expandable
+  in place — file edits lead with their inline diff, commands with a
+  terminal block (command, output, exit code, duration); raw JSON is
+  kept as the deepest detail level only.
+- **Scroll discipline**: sticks to the bottom only while you are near
+  it; a "Jump to latest" button appears when you scroll up mid-run.
+- **Command palette** (Ctrl+K / Ctrl+P): fuzzy search over sessions,
+  slash commands, and app actions, fully keyboard navigable.
+- **Live session status**: running dot / needs-input badge on session
+  tabs and the Home recent list; context meter restored on re-attach.
+- Toasts when a run finishes or needs approval while you are looking
+  elsewhere; approval card keyboard flow (Enter approves, Esc
+  denies); 400 ms accidental-Stop guard.
+
 ## [1.0.1] — 2026-12-03
 
 Windows CI fixes (the 1.0.0 tag's windows-latest jobs failed 58/61

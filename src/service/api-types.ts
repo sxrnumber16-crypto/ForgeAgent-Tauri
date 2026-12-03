@@ -62,11 +62,17 @@ export const IPC = {
   workspaceOpenInVsCode: "workspace:openInVsCode",
   sessionsExport: "sessions:export",
   exportSave: "export:save",
+  agentStatus: "agent:status",
+  sessionsEvents: "sessions:events",
+  sessionsMessages: "sessions:messages",
+  sessionsStatus: "sessions:status",
   // Server-push channels (main → renderer).
   agentEvent: "agent:event",
   agentDone: "agent:done",
   approvalRequest: "approval:request",
   questionRequest: "question:request",
+  approvalResolved: "approval:resolved",
+  questionResolved: "question:resolved",
 } as const;
 
 export interface WorkspaceInfo {
@@ -384,6 +390,79 @@ export interface QuestionRequestPush {
   question: string;
   options?: string[];
   allowFreeText: boolean;
+  /** Event-log sequence number (v1.1/Tauri). */
+  seq?: number;
+}
+
+/** One plan checklist item, as the plan card renders it (v1.3). */
+export interface IpcPlanItem {
+  text: string;
+  status: "pending" | "in_progress" | "done";
+}
+
+/**
+ * Run-state snapshot (v1.1/Tauri, agent:status): everything a client
+ * needs to re-attach to the live session after navigation, a webview
+ * reload, or an SSE reconnect — WITHOUT the run noticing. The run
+ * lives on the server; this is how a fresh view proves it.
+ */
+export interface AgentStatusData {
+  /** The server's current live session, or null when none is open. */
+  sessionId: string | null;
+  activeRun: { runId: string; sessionId: string; startedAt: string } | null;
+  /** The approval a run is currently parked on, if any. Queryable
+   * pending state — never only a one-shot broadcast. */
+  pendingApproval: ApprovalRequestPush | null;
+  pendingQuestion: QuestionRequestPush | null;
+  plan: IpcPlanItem[];
+  mode: AgentMode;
+  context: IpcContextInfo | null;
+  /** Follow-up tasks queued behind the active run. */
+  queuedCount: number;
+  /** Newest event-log sequence for the live session (0 when none). */
+  eventSeq: number;
+}
+
+/** One replayed event-log row (v1.1/Tauri, sessions:events). */
+export interface IpcSessionEvent {
+  seq: number;
+  runId: string | null;
+  /** The push channel the event was emitted on. */
+  channel: string;
+  payload: unknown;
+  ts: string;
+}
+
+/** Result of sessions:events: the logged events after `sinceSeq`. */
+export interface SessionEventsData {
+  sessionId: string;
+  events: IpcSessionEvent[];
+  /** The session's newest sequence (the replay high-water mark). */
+  latestSeq: number;
+}
+
+/** Result of sessions:messages: the stored transcript for re-attach. */
+export interface SessionMessagesData {
+  sessionId: string;
+  hasMessages: boolean;
+  messages: IpcStoredMessage[];
+  /** The event seq the stored transcript is current through: replay
+   * events after this point to catch up to live. */
+  lastEventSeq: number;
+}
+
+/** Live supervision status of one session (v1.1/Tauri). */
+export interface SessionLiveStatus {
+  sessionId: string;
+  status: "running" | "needs_input" | "idle";
+  runId?: string;
+}
+
+/** Result of sessions:status — the inbox-style status surface. Only
+ * the server's live session can be non-idle in this build; every other
+ * stored session is idle by definition. */
+export interface SessionsStatusData {
+  sessions: SessionLiveStatus[];
 }
 
 /** One attachment sent with a run (v1.3). */
@@ -395,11 +474,17 @@ export type RunAttachmentInput =
 export interface AgentEventPush {
   runId: string;
   event: IpcAgentEvent;
+  /** Event-log sequence number (v1.1/Tauri): every session push is
+   * persisted with a monotonic seq, so clients dedupe live pushes
+   * against replayed ones and resume exactly where they left off. */
+  seq?: number;
 }
 
 export interface AgentDonePush {
   runId: string;
   result: IpcAgentResult;
+  /** Event-log sequence number (v1.1/Tauri). */
+  seq?: number;
 }
 
 /** A pending approval the user must decide in the renderer. */
@@ -412,6 +497,24 @@ export interface ApprovalRequestPush {
    * path outside the open workspace (v1.2); absent for ordinary tool
    * approvals. */
   kind?: string;
+  /** Event-log sequence number (v1.1/Tauri). */
+  seq?: number;
+}
+
+/** Push announcing an approval was answered (v1.1/Tauri): other
+ * attached clients clear their card; the answer is in the event log. */
+export interface ApprovalResolvedPush {
+  approvalId: string;
+  approved: boolean;
+  seq?: number;
+}
+
+/** Push announcing a question was answered/cancelled (v1.1/Tauri). */
+export interface QuestionResolvedPush {
+  questionId: string;
+  /** False when the question was cancelled rather than answered. */
+  answered: boolean;
+  seq?: number;
 }
 
 export interface IpcConnectionReport {

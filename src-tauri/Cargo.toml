@@ -1,6 +1,6 @@
 [package]
 name = "forgeagent"
-version = "1.0.1"
+version = "1.1.0"
 description = "ForgeAgent — local-first AI coding agent (Tauri shell around the Bun core server)"
 edition = "2021"
 license = "UNLICENSED"

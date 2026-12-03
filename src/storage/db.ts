@@ -108,7 +108,43 @@ const MIGRATIONS: string[] = [
      auto INTEGER NOT NULL DEFAULT 0,
      created_at TEXT NOT NULL
    );`,
+  // v1.7 (Tauri): the sequence number of the newest session event whose
+  // effects are reflected in the stored transcript. Lets a re-attaching
+  // client load messages, then replay only the events after this point
+  // — no gaps, no double-apply. Best-effort ALTER like the v1.5 one.
+  `ALTER TABLE session_messages ADD COLUMN last_event_seq INTEGER NOT NULL DEFAULT 0;`,
+  // v1.7 (Tauri): the persisted per-session EVENT LOG. Every agent
+  // event, approval ask/answer, question ask/answer and run completion
+  // is appended AS IT HAPPENS with a global monotonic sequence number,
+  // so any client (a remounted UI, a reconnected SSE stream, the CLI)
+  // can replay exactly what it missed. This is the durability layer
+  // that makes navigation away from a running session lossless.
+  `CREATE TABLE IF NOT EXISTS session_events (
+     seq INTEGER PRIMARY KEY AUTOINCREMENT,
+     session_id TEXT NOT NULL,
+     run_id TEXT,
+     channel TEXT NOT NULL,
+     payload TEXT NOT NULL,
+     ts TEXT NOT NULL
+   );
+   CREATE INDEX IF NOT EXISTS idx_session_events_session_seq
+     ON session_events(session_id, seq);`,
 ];
+
+/** One row of the persisted session event log (v1.7/Tauri). */
+export interface SessionEventRecord {
+  seq: number;
+  sessionId: string;
+  runId: string | null;
+  /** Push channel the event was emitted on (agent:event, agent:done, …). */
+  channel: string;
+  /** The push payload, parsed back from JSON. */
+  payload: unknown;
+  ts: string;
+}
+
+/** Newest events kept per session in the log; older ones are pruned. */
+const MAX_SESSION_EVENTS = 10_000;
 
 /** One recorded checkpoint (v1.6): the index row for a git ref or backup. */
 export interface CheckpointRecord {
@@ -263,7 +299,11 @@ export class ForgeStore {
    * messages are dropped (the system prompt is rebuilt per run).
    * Returns how many messages were stored.
    */
-  saveSessionMessages(sessionId: string, messages: StoredMessage[]): number {
+  saveSessionMessages(
+    sessionId: string,
+    messages: StoredMessage[],
+    lastEventSeq = 0,
+  ): number {
     const kept = messages
       .filter((m) => m.role !== "system")
       .slice(-LIMITS.maxStoredSessionMessages)
@@ -276,11 +316,94 @@ export class ForgeStore {
       }));
     this.db
       .prepare(
-        "INSERT INTO session_messages (session_id, messages, updated_at) VALUES (?, ?, ?) " +
-          "ON CONFLICT(session_id) DO UPDATE SET messages = excluded.messages, updated_at = excluded.updated_at",
+        "INSERT INTO session_messages (session_id, messages, updated_at, last_event_seq) VALUES (?, ?, ?, ?) " +
+          "ON CONFLICT(session_id) DO UPDATE SET messages = excluded.messages, updated_at = excluded.updated_at, last_event_seq = excluded.last_event_seq",
       )
-      .run(sessionId, JSON.stringify(kept), new Date().toISOString());
+      .run(sessionId, JSON.stringify(kept), new Date().toISOString(), lastEventSeq);
     return kept.length;
+  }
+
+  /**
+   * The event-log sequence the stored transcript is current through
+   * (v1.7/Tauri): a re-attaching client replays events AFTER this seq.
+   * 0 when no transcript row exists.
+   */
+  sessionMessagesSeq(sessionId: string): number {
+    const row = this.db
+      .prepare("SELECT last_event_seq FROM session_messages WHERE session_id = ?")
+      .get(sessionId) as Record<string, unknown> | undefined;
+    return row ? Number(row["last_event_seq"] ?? 0) : 0;
+  }
+
+  // ---- session event log (v1.7/Tauri) ----------------------------------
+
+  /**
+   * Appends one event to the session's persisted log and returns its
+   * sequence number. Called as events happen (never batched to run
+   * end), so a crash or a vanished client loses nothing. Payloads are
+   * bounded by construction upstream (tool details are capped in the
+   * agent loop; approval diffs are capped by the diff bound).
+   */
+  appendSessionEvent(
+    sessionId: string,
+    runId: string | null,
+    channel: string,
+    payload: unknown,
+  ): number {
+    const info = this.db
+      .prepare(
+        "INSERT INTO session_events (session_id, run_id, channel, payload, ts) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(sessionId, runId, channel, JSON.stringify(payload), new Date().toISOString());
+    const seq = Number(info.lastInsertRowid);
+    if (seq % 500 === 0) this.pruneSessionEvents(sessionId);
+    return seq;
+  }
+
+  /** Events for one session after `sinceSeq`, oldest first, bounded. */
+  listSessionEvents(sessionId: string, sinceSeq = 0, limit = 1000): SessionEventRecord[] {
+    const lim = Math.max(1, Math.min(Math.floor(limit) || 1, 5000));
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM session_events WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?",
+      )
+      .all(sessionId, Math.max(0, Math.floor(sinceSeq) || 0), lim);
+    return rows.map((r) => {
+      const row = r as Record<string, unknown>;
+      let payload: unknown = null;
+      try {
+        payload = JSON.parse(String(row["payload"]));
+      } catch {
+        payload = null;
+      }
+      return {
+        seq: Number(row["seq"]),
+        sessionId: String(row["session_id"]),
+        runId: (row["run_id"] as string | null) ?? null,
+        channel: String(row["channel"]),
+        payload,
+        ts: String(row["ts"]),
+      };
+    });
+  }
+
+  /** The newest sequence number logged for a session (0 when none). */
+  latestSessionEventSeq(sessionId: string): number {
+    const row = this.db
+      .prepare("SELECT MAX(seq) AS max_seq FROM session_events WHERE session_id = ?")
+      .get(sessionId) as Record<string, unknown> | undefined;
+    const v = row?.["max_seq"];
+    return typeof v === "number" ? v : 0;
+  }
+
+  /** Keeps only the newest MAX_SESSION_EVENTS rows for a session. */
+  private pruneSessionEvents(sessionId: string): void {
+    this.db
+      .prepare(
+        "DELETE FROM session_events WHERE session_id = ? AND seq <= " +
+          "(SELECT seq FROM session_events WHERE session_id = ? ORDER BY seq DESC LIMIT 1 OFFSET ?)",
+      )
+      .run(sessionId, sessionId, MAX_SESSION_EVENTS);
   }
 
   /**
@@ -394,6 +517,7 @@ export class ForgeStore {
   clearHistory(): { sessions: number; auditEvents: number } {
     const audit = this.db.prepare("DELETE FROM audit_events").run();
     this.db.prepare("DELETE FROM session_messages").run();
+    this.db.prepare("DELETE FROM session_events").run();
     const sessions = this.db.prepare("DELETE FROM sessions").run();
     return { sessions: Number(sessions.changes), auditEvents: Number(audit.changes) };
   }

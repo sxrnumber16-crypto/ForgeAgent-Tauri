@@ -21,7 +21,10 @@ export type ApprovalEmit = (req: ApprovalRequestPush) => void;
  *  - Unknown or already-answered approval ids are ignored.
  */
 export class ApprovalBroker {
-  private readonly pending = new Map<string, { resolve: (approved: boolean) => void }>();
+  private readonly pending = new Map<
+    string,
+    { resolve: (approved: boolean) => void; push: ApprovalRequestPush }
+  >();
   private emitFn: ApprovalEmit | null = null;
 
   constructor(emit?: ApprovalEmit) {
@@ -41,7 +44,6 @@ export class ApprovalBroker {
     const emit = this.emitFn;
     const approvalId = randomUUID();
     return new Promise<boolean>((resolve) => {
-      this.pending.set(approvalId, { resolve });
       const push: ApprovalRequestPush = {
         approvalId,
         tool: req.tool,
@@ -49,6 +51,7 @@ export class ApprovalBroker {
         ...(req.detail !== undefined ? { detail: req.detail } : {}),
         ...(req.kind !== undefined ? { kind: req.kind } : {}),
       };
+      this.pending.set(approvalId, { resolve, push });
       try {
         emit(push);
       } catch {
@@ -57,6 +60,18 @@ export class ApprovalBroker {
         resolve(false);
       }
     });
+  }
+
+  /**
+   * The requests currently waiting for a decision (v1.1/Tauri). The
+   * pending state is QUERYABLE, not just broadcast once: a client that
+   * (re)attaches while a run is parked on an approval reads the pending
+   * request from agent:status or gets it re-delivered on SSE connect,
+   * so a request can never be lost because no handler was registered
+   * at the moment it was first emitted.
+   */
+  pendingList(): ApprovalRequestPush[] {
+    return [...this.pending.values()].map((e) => e.push);
   }
 
   /** Answers a pending request. Returns false for unknown/stale ids. */

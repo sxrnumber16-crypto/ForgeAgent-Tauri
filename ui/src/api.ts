@@ -58,14 +58,44 @@ const PUSH_CHANNELS = [
   "agent:done",
   "approval:request",
   "question:request",
+  "approval:resolved",
+  "question:resolved",
   "notification",
   "ready",
 ] as const;
+
+const reconnectHandlers = new Set<() => void>();
+let readyCount = 0;
+
+/**
+ * Registers a callback fired when the SSE stream REconnects (every
+ * "ready" after the first). Events missed during the gap are not
+ * replayed by the transport — subscribers use this to run the
+ * re-attach protocol (status + event replay) and close the gap.
+ */
+export function onReconnect(fn: () => void): () => void {
+  reconnectHandlers.add(fn);
+  return () => {
+    reconnectHandlers.delete(fn);
+  };
+}
 
 function connect(): void {
   if (source) return;
   const url = token ? `/api/events?token=${encodeURIComponent(token)}` : "/api/events";
   source = new EventSource(url);
+  source.addEventListener("ready", () => {
+    readyCount++;
+    if (readyCount > 1) {
+      for (const fn of reconnectHandlers) {
+        try {
+          fn();
+        } catch {
+          // One bad subscriber must not break the stream for others.
+        }
+      }
+    }
+  });
   for (const channel of PUSH_CHANNELS) {
     source.addEventListener(channel, (ev) => {
       let payload: unknown;

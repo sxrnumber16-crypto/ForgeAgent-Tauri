@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { basename } from "node:path";
-import { Agent, type AgentResult } from "../agent-core/agent.js";
+import { Agent, type AgentEvent, type AgentResult } from "../agent-core/agent.js";
 import {
   createAutoCheckpoint,
   deleteCheckpointSnapshot,
@@ -11,7 +11,12 @@ import {
 import { buildSessionExport } from "../agent-core/export.js";
 import { createWorktreeCopy } from "../git/worktree.js";
 import type { NotificationRequest } from "./notifications.js";
-import { compactMessages, contextPercent, estimateMessagesTokens } from "../agent-core/context.js";
+import {
+  compactMessages,
+  contextPercent,
+  estimateMessagesTokens,
+  type ContextInfo,
+} from "../agent-core/context.js";
 import { discoverCommands } from "../agent-core/commands.js";
 import { McpManager } from "../mcp/manager.js";
 import { MCP_SERVER_NAME, type McpServerConfig } from "../mcp/types.js";
@@ -26,7 +31,7 @@ import { OpenAICompatibleProvider } from "../providers/openai-compatible.js";
 import { loadConfig, type ForgeConfig } from "../shared/config.js";
 import { ForgeError, toForgeError, type ErrorCode } from "../shared/errors.js";
 import { scanSkills } from "../skills/skills.js";
-import type { ForgeStore } from "../storage/db.js";
+import type { ForgeStore, StoredMessage } from "../storage/db.js";
 import { ProposalStore } from "../tools/proposals.js";
 import { resolveSpawnTarget } from "../tools/run-command.js";
 import { getTool } from "../tools/registry.js";
@@ -46,6 +51,7 @@ import {
   type AgentDonePush,
   type AgentEventPush,
   type AgentMode as IpcAgentMode,
+  type AgentStatusData,
   type AppInfo,
   type CheckpointData,
   type CompactData,
@@ -75,6 +81,9 @@ import {
   type ScanProfileData,
   type RunAttachmentInput,
   type SessionDetail,
+  type SessionEventsData,
+  type SessionMessagesData,
+  type SessionsStatusData,
   type SettingsView,
   type ThemeName,
   type WorkspaceInfo,
@@ -507,12 +516,32 @@ export class ForgeService {
   private activeRun: {
     runId: string;
     controller: AbortController;
+    /** ISO start time, surfaced by agent:status (v1.1). */
+    startedAt: string;
     effort?: ReasoningEffort;
     attachments?: RunAttachment[];
     mode?: AgentMode;
     /** Steering texts sent while this run is in flight (Tauri rebuild):
      * drained by the agent loop at step boundaries. */
     steerInbox: string[];
+  } | null = null;
+
+  /** Context accounting of the most recent finished run (v1.1): the
+   * status snapshot reports it while the next run has not produced
+   * fresher numbers yet. */
+  private lastContext: ContextInfo | null = null;
+
+  /**
+   * Outgoing text-delta coalescing (v1.1): provider chunks are merged
+   * for up to ~100 ms (or 4000 chars) before they are logged + pushed,
+   * so the persisted event log holds readable chunks instead of one
+   * row per token, live clients still stream smoothly, and every
+   * emitted push carries exactly one event-log sequence number.
+   */
+  private deltaBuffer: {
+    runId: string;
+    text: string;
+    timer: ReturnType<typeof setTimeout> | null;
   } | null = null;
 
   /** Follow-up tasks queued while a run is active (Tauri rebuild): each
@@ -561,7 +590,10 @@ export class ForgeService {
     this.broker.setEmitter(
       emit
         ? (req) => {
-            emit(IPC.approvalRequest, req);
+            // v1.1: routed through the session push path, so the
+            // request is PERSISTED to the event log as it is asked —
+            // a client that was not listening still finds it.
+            this.emitSessionPush(IPC.approvalRequest, req);
             // v1.6: an approval the user cannot see (unfocused window)
             // also raises a system notification via the injected sink.
             this.fireNotify("approval_requested", "ForgeAgent needs your approval", req.summary);
@@ -571,7 +603,7 @@ export class ForgeService {
     this.questionBroker.setEmitter(
       emit
         ? (req) => {
-            emit(IPC.questionRequest, req);
+            this.emitSessionPush(IPC.questionRequest, req);
             this.fireNotify("question_requested", "ForgeAgent has a question", req.question);
           }
         : null,
@@ -597,6 +629,7 @@ export class ForgeService {
 
   /** App shutdown: stop any run, deny anything pending, kill MCP servers. */
   shutdown(): void {
+    this.flushDeltas();
     if (this.activeRun) this.activeRun.controller.abort();
     this.broker.denyAll();
     this.questionBroker.cancelAll();
@@ -611,6 +644,94 @@ export class ForgeService {
     } catch {
       // Renderer went away mid-push; the run itself stays consistent.
     }
+  }
+
+  /**
+   * The session push path (v1.1): every push that belongs to the live
+   * session is FIRST appended to the persisted event log (which stamps
+   * it with a monotonic sequence number), then broadcast with that seq
+   * attached. A client that missed the broadcast — it was showing
+   * Settings, its webview reloaded, its SSE stream dropped — replays
+   * the log via sessions:events and loses nothing. Logging failures
+   * never break a run: the broadcast still goes out.
+   */
+  private emitSessionPush(channel: string, payload: object): void {
+    let out: unknown = payload;
+    if (this.sessionId) {
+      try {
+        const seq = this.store.appendSessionEvent(
+          this.sessionId,
+          this.activeRun?.runId ?? null,
+          channel,
+          payload,
+        );
+        out = { ...payload, seq };
+      } catch {
+        // The log is a durability layer, not a gate on the run.
+      }
+    }
+    this.emitPush(channel, out);
+  }
+
+  /** Flushes the coalesced text-delta buffer as one logged push. */
+  private flushDeltas(): void {
+    const buf = this.deltaBuffer;
+    if (!buf) return;
+    this.deltaBuffer = null;
+    if (buf.timer) clearTimeout(buf.timer);
+    if (buf.text.length === 0) return;
+    const push: AgentEventPush = {
+      runId: buf.runId,
+      event: { type: "text_delta", message: buf.text },
+    };
+    this.emitSessionPush(IPC.agentEvent, push);
+  }
+
+  /**
+   * Emits one agent event for a run (v1.1): text deltas are coalesced
+   * (see deltaBuffer); every other event flushes pending deltas first
+   * so the logged order is the true order.
+   */
+  private pushAgentEvent(runId: string, event: AgentEvent): void {
+    if (event.type === "text_delta") {
+      const text = event.message ?? "";
+      if (text.length === 0) return;
+      if (!this.deltaBuffer || this.deltaBuffer.runId !== runId) {
+        this.flushDeltas();
+        this.deltaBuffer = { runId, text: "", timer: null };
+      }
+      this.deltaBuffer.text += text;
+      if (this.deltaBuffer.text.length >= 4000) {
+        this.flushDeltas();
+        return;
+      }
+      if (!this.deltaBuffer.timer) {
+        const timer = setTimeout(() => this.flushDeltas(), 100);
+        (timer as { unref?: () => void }).unref?.();
+        this.deltaBuffer.timer = timer;
+      }
+      return;
+    }
+    this.flushDeltas();
+    const push: AgentEventPush = { runId, event };
+    this.emitSessionPush(IPC.agentEvent, push);
+  }
+
+  /**
+   * Pushes a newly connected client needs immediately (v1.1): the
+   * pending approval/question a run is parked on. The server calls
+   * this for each fresh SSE subscription, so a remounted UI is shown
+   * the pending card even before it asks agent:status.
+   */
+  pendingPushes(): Array<{ channel: string; payload: unknown }> {
+    const out: Array<{ channel: string; payload: unknown }> = [];
+    for (const req of this.broker.pendingList()) {
+      out.push({ channel: IPC.approvalRequest, payload: req });
+    }
+    for (const req of this.questionBroker.pendingList()) {
+      out.push({ channel: IPC.questionRequest, payload: req });
+    }
+    return out;
   }
 
   /**
@@ -956,7 +1077,11 @@ export class ForgeService {
       `before that turn (${record.label}; ${filesRestored} file(s) restored). Changes made ` +
       `during that turn are no longer in the files.`;
     this.history.push({ role: "assistant", content: note });
-    this.store.saveSessionMessages(this.sessionId, this.history);
+    this.store.saveSessionMessages(
+      this.sessionId,
+      this.history,
+      this.store.latestSessionEventSeq(this.sessionId),
+    );
     this.store.recordAudit({
       sessionId: this.sessionId,
       kind: "session",
@@ -1162,6 +1287,7 @@ export class ForgeService {
     this.activeRun = {
       runId,
       controller,
+      startedAt: new Date().toISOString(),
       mode: this.mode,
       steerInbox: [],
       ...(effort !== "auto" ? { effort } : {}),
@@ -1234,19 +1360,15 @@ export class ForgeService {
             { workspace: this.workspace, store: this.store, sessionId: this.sessionId },
             turn,
           );
-          const push: AgentEventPush = {
-            runId,
-            event: {
-              type: "tool_result",
-              name: "auto_checkpoint",
+          this.pushAgentEvent(runId, {
+            type: "tool_result",
+            name: "auto_checkpoint",
+            ok: true,
+            detail: JSON.stringify({
               ok: true,
-              detail: JSON.stringify({
-                ok: true,
-                data: { id: record.id, label: record.label, kind: record.kind },
-              }),
-            },
-          };
-          this.emitPush(IPC.agentEvent, push);
+              data: { id: record.id, label: record.label, kind: record.kind },
+            }),
+          });
         } catch (err) {
           const fe = toForgeError(err);
           this.store.recordAudit({
@@ -1255,19 +1377,15 @@ export class ForgeService {
             summary: `Auto-checkpoint failed before turn ${turn} (${fe.code}): ${fe.message} — the run continued without a safety net.`,
             ok: false,
           });
-          const push: AgentEventPush = {
-            runId,
-            event: {
-              type: "tool_result",
-              name: "auto_checkpoint",
+          this.pushAgentEvent(runId, {
+            type: "tool_result",
+            name: "auto_checkpoint",
+            ok: false,
+            detail: JSON.stringify({
               ok: false,
-              detail: JSON.stringify({
-                ok: false,
-                error: { code: fe.code, message: fe.message },
-              }),
-            },
-          };
-          this.emitPush(IPC.agentEvent, push);
+              error: { code: fe.code, message: fe.message },
+            }),
+          });
         }
       }
       const agent = new Agent(this.provider, this.toolContext());
@@ -1286,17 +1404,39 @@ export class ForgeService {
           return drained;
         },
         onEvent: (event) => {
-          const push: AgentEventPush = { runId, event };
-          this.emitPush(IPC.agentEvent, push);
+          this.pushAgentEvent(runId, event);
+        },
+        // Incremental persistence (v1.1): the transcript is written at
+        // every step boundary WHILE the run is in flight, stamped with
+        // the event seq it is current through — not only at run end.
+        onStep: (msgs) => {
+          this.history = msgs.filter((m) => m.role !== "system");
+          if (this.sessionId) {
+            try {
+              this.store.saveSessionMessages(
+                this.sessionId,
+                msgs,
+                this.store.latestSessionEventSeq(this.sessionId),
+              );
+            } catch {
+              // Persistence trouble must never kill a live run; the
+              // end-of-run save below is the backstop.
+            }
+          }
         },
       });
       // Keep the session history (minus the system prompt) for the next
       // run's context + compaction.
       this.history = result.messages.filter((m) => m.role !== "system");
+      this.lastContext = result.context;
       // Persist the conversation (v1.4) so the session can be resumed
       // after an app restart, and keep the latest diagnostics outcome.
       if (this.sessionId && result.messages.length > 0) {
-        this.store.saveSessionMessages(this.sessionId, result.messages);
+        this.store.saveSessionMessages(
+          this.sessionId,
+          result.messages,
+          this.store.latestSessionEventSeq(this.sessionId),
+        );
       }
       if (result.diagnostics) this.diagnosticsState = result.diagnostics;
     } catch (err) {
@@ -1324,7 +1464,10 @@ export class ForgeService {
     }
     const { messages: _messages, ...ipcResult } = result;
     const done: AgentDonePush = { runId, result: ipcResult };
-    this.emitPush(IPC.agentDone, done);
+    // Any still-buffered streaming text precedes the completion in the
+    // log, then the completion itself is logged + broadcast (v1.1).
+    this.flushDeltas();
+    this.emitSessionPush(IPC.agentDone, done);
     // v1.6: notify when a run completes (the sink gates on focus).
     this.fireNotify(
       "run_complete",
@@ -1382,7 +1525,11 @@ export class ForgeService {
       this.history = compacted.messages.filter((m) => m.role !== "system");
       if (this.sessionId) {
         // The compacted history replaces the stored transcript too (v1.4).
-        this.store.saveSessionMessages(this.sessionId, this.history);
+        this.store.saveSessionMessages(
+          this.sessionId,
+          this.history,
+          this.store.latestSessionEventSeq(this.sessionId),
+        );
         this.store.recordAudit({
           sessionId: this.sessionId,
           kind: "session",
@@ -1426,7 +1573,14 @@ export class ForgeService {
     if (typeof answer === "string" && answer.length > 4000) {
       throw new ForgeError("INVALID_INPUT", "answer is too long (max 4000 characters).");
     }
-    return { accepted: this.questionBroker.respond(questionId, answer) };
+    const accepted = this.questionBroker.respond(questionId, answer);
+    if (accepted) {
+      // The answer joins the event log (v1.1): a replaying client sees
+      // the question asked AND answered, in order. The answer text
+      // itself is the user's own input to their own session store.
+      this.emitSessionPush(IPC.questionResolved, { questionId, answered: answer !== null });
+    }
+    return { accepted };
   }
 
   cancelAgent(raw: unknown): { cancelled: boolean } {
@@ -1456,7 +1610,14 @@ export class ForgeService {
     if (typeof rec["approved"] !== "boolean") {
       throw new ForgeError("INVALID_INPUT", "approved must be a boolean.");
     }
-    return { accepted: this.broker.respond(approvalId, rec["approved"]) };
+    const accepted = this.broker.respond(approvalId, rec["approved"]);
+    if (accepted) {
+      // The decision joins the event log (v1.1), so replay shows the
+      // approval asked AND answered — and other attached clients clear
+      // their card from the resolved push.
+      this.emitSessionPush(IPC.approvalResolved, { approvalId, approved: rec["approved"] });
+    }
+    return { accepted };
   }
 
   // ---- provider & settings ---------------------------------------------
@@ -1940,6 +2101,163 @@ export class ForgeService {
     return out;
   }
 
+  // ---- v1.1: run-state snapshot, event replay, re-attach ----------------
+
+  /**
+   * Maps stored messages to the renderer's display shape. Since v1.1
+   * tool rows are INCLUDED (name + result JSON): a restored transcript
+   * shows the tool activity the run actually produced, not just the
+   * user/assistant text around it.
+   */
+  private displayMessages(stored: StoredMessage[]): ResumeData["messages"] {
+    return stored
+      .filter((m) => m.role !== "system")
+      .map((m) =>
+        m.role === "tool"
+          ? {
+              role: "tool" as const,
+              content: m.content,
+              ...(m.name ? { name: m.name } : {}),
+            }
+          : { role: m.role as "user" | "assistant", content: m.content },
+      );
+  }
+
+  /**
+   * The run-state snapshot (v1.1): everything a client needs to
+   * re-attach to the live session — the active run (if any), the
+   * approval/question a run is parked on (queryable pending state, not
+   * a one-shot broadcast), the plan, the mode, the context meter, and
+   * the event-log high-water mark. Navigation costs nothing because
+   * none of this ever lived in the view.
+   */
+  agentStatus(): AgentStatusData {
+    const pendingApproval = this.broker.pendingList()[0] ?? null;
+    const pendingQuestion = this.questionBroker.pendingList()[0] ?? null;
+    let context: AgentStatusData["context"] = null;
+    if (this.sessionId) {
+      if (this.activeRun && this.lastContext) {
+        context = { ...this.lastContext };
+      } else {
+        const window = this.effectiveContextWindow();
+        const tokens = estimateMessagesTokens(this.history);
+        context = {
+          estimatedTokens: tokens,
+          contextWindow: window,
+          percent: contextPercent(tokens, window),
+          compacted: false,
+          compactionFailed: false,
+        };
+      }
+    }
+    return {
+      sessionId: this.sessionId,
+      activeRun:
+        this.activeRun && this.sessionId
+          ? {
+              runId: this.activeRun.runId,
+              sessionId: this.sessionId,
+              startedAt: this.activeRun.startedAt,
+            }
+          : null,
+      pendingApproval,
+      pendingQuestion,
+      plan: this.plan.list(),
+      mode: this.mode,
+      context,
+      queuedCount: this.followUpQueue.length,
+      eventSeq: this.sessionId ? this.store.latestSessionEventSeq(this.sessionId) : 0,
+    };
+  }
+
+  /**
+   * Event replay (v1.1): the persisted events for a session after
+   * `sinceSeq`. This is the second half of the re-attach protocol —
+   * load the stored transcript (current through its lastEventSeq),
+   * then replay from there to live.
+   */
+  sessionEvents(raw: unknown): SessionEventsData {
+    const rec = asRecord(raw, "sessions:events payload");
+    const sessionId =
+      rec["sessionId"] !== undefined
+        ? assertString(rec["sessionId"], "sessionId", 200)
+        : (this.sessionId ?? "");
+    if (!sessionId) {
+      throw new ForgeError("WORKSPACE_ERROR", "No session is open and no sessionId was given.");
+    }
+    if (!this.store.getSession(sessionId)) {
+      throw new ForgeError("NOT_FOUND", `No stored session with id ${sessionId}.`);
+    }
+    const sinceRaw = rec["sinceSeq"];
+    const sinceSeq =
+      typeof sinceRaw === "number" && Number.isFinite(sinceRaw) && sinceRaw > 0
+        ? Math.floor(sinceRaw)
+        : 0;
+    const limitRaw = rec["limit"];
+    const limit =
+      typeof limitRaw === "number" && Number.isFinite(limitRaw)
+        ? Math.max(1, Math.min(Math.floor(limitRaw), 5000))
+        : 1000;
+    const events = this.store.listSessionEvents(sessionId, sinceSeq, limit);
+    return {
+      sessionId,
+      events: events.map((e) => ({
+        seq: e.seq,
+        runId: e.runId,
+        channel: e.channel,
+        payload: e.payload,
+        ts: e.ts,
+      })),
+      latestSeq: this.store.latestSessionEventSeq(sessionId),
+    };
+  }
+
+  /**
+   * The stored transcript for re-attach (v1.1): display messages
+   * (tool rows included) plus the event seq they are current through.
+   * Defaults to the live session; an explicit id reads any session.
+   */
+  sessionMessages(raw: unknown): SessionMessagesData {
+    const rec = asRecord(raw, "sessions:messages payload");
+    const sessionId =
+      rec["sessionId"] !== undefined
+        ? assertString(rec["sessionId"], "sessionId", 200)
+        : (this.sessionId ?? "");
+    if (!sessionId) {
+      throw new ForgeError("WORKSPACE_ERROR", "No session is open and no sessionId was given.");
+    }
+    if (!this.store.getSession(sessionId)) {
+      throw new ForgeError("NOT_FOUND", `No stored session with id ${sessionId}.`);
+    }
+    const stored = this.store.loadSessionMessages(sessionId);
+    return {
+      sessionId,
+      hasMessages: stored !== null,
+      messages: stored ? this.displayMessages(stored) : [],
+      lastEventSeq: this.store.sessionMessagesSeq(sessionId),
+    };
+  }
+
+  /**
+   * The supervision surface (v1.1): live status per session for tabs
+   * and the Home list. Only the server's live session can be running
+   * or waiting on input in this build; all other stored sessions are
+   * idle, and only the live one is reported.
+   */
+  sessionsStatus(): SessionsStatusData {
+    if (!this.sessionId) return { sessions: [] };
+    const needsInput = this.broker.pendingCount > 0 || this.questionBroker.pendingCount > 0;
+    return {
+      sessions: [
+        {
+          sessionId: this.sessionId,
+          status: this.activeRun ? (needsInput ? "needs_input" : "running") : "idle",
+          ...(this.activeRun ? { runId: this.activeRun.runId } : {}),
+        },
+      ],
+    };
+  }
+
   /**
    * Resumes a stored session (v1.4): reopens its workspace, loads the
    * stored conversation as the live history, restores the session's
@@ -1989,12 +2307,9 @@ export class ForgeService {
           : "Session resumed without stored messages (audit-only history).",
       ok: true,
     });
-    const display = this.history
-      .filter((m) => m.role === "user" || m.role === "assistant")
-      .map((m) => ({
-        role: m.role as "user" | "assistant",
-        content: m.content,
-      }));
+    // v1.1: the restored transcript includes tool rows — resuming
+    // shows the whole conversation, not only its text turns.
+    const display = this.displayMessages(this.history);
     const out: ResumeData = {
       session: { ...session, hasMessages: stored !== null },
       workspace: this.workspaceInfoOrThrow(),

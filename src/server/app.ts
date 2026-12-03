@@ -85,6 +85,10 @@ function rpcTable(service: ForgeService): Record<string, ServiceMethod> {
     "sessions:list": noArg(() => service.listSessions()),
     "sessions:get": (raw) => service.getSession(raw),
     "sessions:resume": (raw) => service.resumeSession(raw),
+    "agent:status": noArg(() => service.agentStatus()),
+    "sessions:events": (raw) => service.sessionEvents(raw),
+    "sessions:messages": (raw) => service.sessionMessages(raw),
+    "sessions:status": noArg(() => service.sessionsStatus()),
     "sessions:new": noArg(() => service.newSession()),
     "sessions:export": (raw) => service.exportSession(raw),
     "history:clear": noArg(() => service.clearHistory()),
@@ -103,6 +107,13 @@ export interface CreateAppOptions {
   token?: string;
   /** Directory with the built UI (ui/dist) to serve statically, if any. */
   uiDir?: string;
+  /**
+   * Called for each new SSE subscription with a send function that
+   * reaches ONLY that client (v1.1): the server re-delivers any
+   * pending approval/question to the fresh subscriber, so a remounted
+   * UI is shown the pending card even before it asks for status.
+   */
+  onClientConnect?: (send: (channel: string, payload: unknown) => void) => void;
 }
 
 /**
@@ -131,6 +142,18 @@ export function createApp(opts: CreateAppOptions): Hono {
         void stream.write(line).catch(() => undefined);
       });
       await stream.writeSSE({ event: "ready", data: JSON.stringify({ version: opts.version }) });
+      // Re-delivery (v1.1): anything a run is currently parked on is
+      // pushed to THIS client right away — pending state is never only
+      // a one-shot broadcast that a late subscriber missed forever.
+      try {
+        opts.onClientConnect?.((channel, payload) => {
+          void stream
+            .writeSSE({ event: channel, data: JSON.stringify(payload) })
+            .catch(() => undefined);
+        });
+      } catch {
+        // Re-delivery is a convenience; the status RPC is the authority.
+      }
       let closed = false;
       let wake = (): void => undefined;
       const aborted = new Promise<void>((resolve) => {

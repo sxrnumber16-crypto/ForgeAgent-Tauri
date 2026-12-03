@@ -13,7 +13,10 @@ export type QuestionEmit = (req: QuestionRequestPush) => void;
  * an answer for the user.
  */
 export class QuestionBroker {
-  private readonly pending = new Map<string, { resolve: (answer: string | null) => void }>();
+  private readonly pending = new Map<
+    string,
+    { resolve: (answer: string | null) => void; push: QuestionRequestPush }
+  >();
   private emitFn: QuestionEmit | null = null;
 
   constructor(emit?: QuestionEmit) {
@@ -32,13 +35,13 @@ export class QuestionBroker {
     const emit = this.emitFn;
     const questionId = randomUUID();
     return new Promise<string | null>((resolve) => {
-      this.pending.set(questionId, { resolve });
       const push: QuestionRequestPush = {
         questionId,
         question: req.question,
         ...(req.options ? { options: req.options } : {}),
         allowFreeText: req.allowFreeText,
       };
+      this.pending.set(questionId, { resolve, push });
       try {
         emit(push);
       } catch {
@@ -46,6 +49,12 @@ export class QuestionBroker {
         resolve(null);
       }
     });
+  }
+
+  /** The questions currently waiting for an answer (v1.1/Tauri) —
+   * queryable pending state, mirroring ApprovalBroker.pendingList. */
+  pendingList(): QuestionRequestPush[] {
+    return [...this.pending.values()].map((e) => e.push);
   }
 
   /** Answers a pending question (answer null = cancel). False for stale ids. */
