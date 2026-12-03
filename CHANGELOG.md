@@ -1,5 +1,76 @@
 # Changelog
 
+## [1.2.0] — 2026-12-03
+
+The UI-fidelity release: the SolidJS interface is rebuilt to the
+anatomy, density and interaction design of the reference desktop app
+(whose published source and design tokens — MIT-licensed — were the
+ground truth; see THIRD-PARTY-NOTICES.md), with ForgeAgent's own
+branding throughout. No server or agent behaviour changes: sessions
+stay server-owned with the v1.1 re-attach protocol, and every v1.1
+feature (approvals, plan card, review panel, palette, steer/queue,
+skills, MCP, worktrees, export, undo) keeps working.
+
+### Interface
+
+- **Design system**: the reference grey ramp and semantic tokens
+  (deep frame #080808, panel #161616, card layer #242424, raised
+  #2e2e2e, blue accent), Inter + JetBrains Mono bundled as variable
+  fonts (offline), 13px base type, hairline alpha borders, raised
+  panels with a 10px radius on an 8px inset.
+- **Home**: minimal top bar; Projects column with per-project letter
+  avatars in the reference palette, scope selection, Settings + Help
+  pinned bottom-left; session search ("Search sessions in <project>"),
+  Recent sessions with live status, and the "Nothing here yet"
+  empty state with a New session action.
+- **Session view**: session tabs along the very top with live status;
+  empty session shows the ForgeAgent watermark with a centred
+  composer and project/git chips underneath; the composer docks when
+  the session has content. Composer anatomy: attach +, Build/Plan
+  menu with checkmark, searchable model picker (provider / model chip,
+  "Manage models" footer), effort pill, send ↑ / stop ■ squares.
+  Enter while running Steers or Queues per the Preferences default;
+  Ctrl+Enter switches for one message.
+- **Transcript**: user messages as right-aligned bubbles (layer-02,
+  10px radius); quiet 24px activity rows for tools (diffs and
+  terminal blocks keep their rich expansions); consecutive
+  load_skill calls group into "Used N Skill" rows with per-skill
+  outcomes, failures in red. Context % sits in the session header.
+- **Settings**: full-screen grouped-card pages — Preferences,
+  Appearance (colour scheme, accent, UI/code fonts), Notifications
+  (master + per-category toast toggles), Shortcuts, Projects,
+  Worktrees, Providers, Models, Extensions (MCPs / Plugins / Skills /
+  Commands tabs), Server, About — with pill switches and dark-pill
+  dropdowns throughout.
+- **Providers**: connected-provider rows with auth chips (API key /
+  Local / Config) and ··· menus (set active, rescan, key management,
+  delete); Popular providers with + Connect; "Show more providers"
+  expands the catalog; a Connect modal (search, Popular/Other groups,
+  badges, Custom OpenAI-compatible row) opens the add form with the
+  preset's base URL and a one-time API key field.
+
+### Deliberately not copied
+
+- Device Pairing and sound effects (no such features here — nothing
+  faked), the reference product's name/logo (branding stays
+  ForgeAgent), and per-MCP-server enable toggles (our server has no
+  such field; Trusted toggles and status are the real controls).
+  "Thought" rows are not rendered: our agent emits no reasoning
+  events, so there is nothing honest to show.
+
+### Fixed
+
+- A shared-node defect in the new icon set: icons were stored as
+  single JSX nodes, so a repeated icon (menu dots, status marks)
+  rendered only in its last instance. Icons are now render
+  functions; every instance paints. Caught by screenshot review.
+
+### Tests
+
+- The Playwright re-attach regression still passes 12/12 (one
+  selector updated: the composer placeholder is now the reference
+  "Ask anything, / for commands, @ for context…").
+
 ## [1.1.0] — 2026-12-03
 
 The "the run lives on the server, the view only attaches" release.

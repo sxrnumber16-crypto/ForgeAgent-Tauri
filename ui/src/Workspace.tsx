@@ -9,6 +9,7 @@ import {
 } from "solid-js";
 import { onPush, onReconnect, rpc } from "./api";
 import { Markdown } from "./Markdown";
+import { Avatar, followUpDefault, Icon, MenuButton } from "./ui";
 import type {
   AgentMode,
   AgentStatusData,
@@ -192,33 +193,41 @@ function ToolRow(props: { item: ToolItem }) {
   };
 
   return (
-    <div class="text-xs bg-ink-900 border border-ink-800 rounded-lg px-3 py-2">
-      <button class="w-full flex items-center gap-2 text-left" onClick={() => setOpen(!open())}>
-        <span
-          class={`w-1.5 h-1.5 rounded-full shrink-0 ${
-            item.resultOk === undefined
-              ? "bg-gold-400 pulse-dot"
-              : item.resultOk
-                ? "bg-mint-400"
-                : "bg-rose-400"
-          }`}
-        />
-        <span class="font-mono font-medium shrink-0">{item.name}</span>
+    <div class="text-[13px]">
+      <button
+        class="w-full flex items-center gap-2 min-h-6 text-left"
+        onClick={() => setOpen(!open())}
+      >
+        <Show
+          when={item.resultOk !== undefined}
+          fallback={<span class="w-2 h-2 ml-0.5 rounded-full bg-ember-400 pulse-dot shrink-0" />}
+        >
+          <span class={`shrink-0 flex ${item.resultOk ? "text-mint-400" : "text-rose-400"}`}>
+            <Icon name={item.resultOk ? "check" : "x"} size={13} />
+          </span>
+        </Show>
+        <span class="font-medium text-ink-200 shrink-0">{item.name}</span>
         <span class="text-ink-400 truncate flex-1">{toolSummary(item)}</span>
         <Show when={diffCounts()}>
           {(c) => (
-            <span class="shrink-0 font-mono">
+            <span class="shrink-0 font-mono text-xs">
               <span class="text-mint-400">+{c().add}</span>{" "}
               <span class="text-rose-400">−{c().del}</span>
             </span>
           )}
         </Show>
         <Show when={duration()}>
-          <span class="text-ink-400 shrink-0">{duration()}</span>
+          <span class="text-ink-600 shrink-0 text-xs">{duration()}</span>
         </Show>
-        <span class="text-ink-400 shrink-0">{open() ? "▾" : "▸"}</span>
+        <span
+          class="text-ink-600 shrink-0 flex transition-transform"
+          style={{ transform: open() ? "rotate(90deg)" : undefined }}
+        >
+          <Icon name="chevronRight" size={13} />
+        </span>
       </button>
       <Show when={open()}>
+        <div class="ml-[7px] mt-1 border-l border-line pl-4 pb-1 text-xs">
         <Show when={diffText()}>
           {(d) => (
             <pre class="mt-2 text-[11px] leading-relaxed overflow-x-auto bg-ink-950/60 rounded p-2 max-h-80 overflow-y-auto">
@@ -283,6 +292,106 @@ function ToolRow(props: { item: ToolItem }) {
             </Show>
           </details>
         </Show>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+/** The skill name a load_skill call asked for. */
+function skillNameOf(item: ToolItem): string {
+  const args = parseJson(item.detail);
+  const name = args?.["name"];
+  return typeof name === "string" && name ? name : "skill";
+}
+
+/**
+ * Consecutive load_skill calls grouped into one quiet activity row —
+ * "Used N Skill" — expanding to a row per skill with its outcome
+ * (loaded, still running, or the failure in red). Mirrors the
+ * reference app's context-activity grouping (v1.2).
+ */
+function SkillGroup(props: {
+  items: ToolItem[];
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const failed = () => props.items.some((i) => i.resultOk === false);
+  const running = () => props.items.some((i) => i.resultOk === undefined);
+  return (
+    <div class="text-[13px]">
+      <button
+        class="w-full flex items-center gap-2 min-h-6 text-left"
+        onClick={props.onToggle}
+      >
+        <Show
+          when={!running()}
+          fallback={<span class="w-2 h-2 ml-0.5 rounded-full bg-ember-400 pulse-dot shrink-0" />}
+        >
+          <span class={`shrink-0 flex ${failed() ? "text-rose-400" : "text-mint-400"}`}>
+            <Icon name={failed() ? "x" : "check"} size={13} />
+          </span>
+        </Show>
+        <span class="text-ink-400">
+          Used <span class="text-ink-100 font-medium">{props.items.length}</span> Skill
+        </span>
+        <span
+          class="text-ink-600 shrink-0 flex transition-transform"
+          style={{ transform: props.open ? "rotate(90deg)" : undefined }}
+        >
+          <Icon name="chevronRight" size={13} />
+        </span>
+      </button>
+      <Show when={props.open}>
+        <div class="ml-[7px] mt-1 border-l border-line pl-4 pb-1 flex flex-col gap-1">
+          <For each={props.items}>
+            {(item) => {
+              const name = skillNameOf(item);
+              const errMsg = parseJson(item.result)?.["error"] as
+                | Record<string, unknown>
+                | undefined;
+              return (
+                <div class="flex flex-col">
+                  <div class="flex items-center gap-2 min-h-6">
+                    <Show
+                      when={item.resultOk !== undefined}
+                      fallback={
+                        <span class="w-2 h-2 ml-0.5 rounded-full bg-ember-400 pulse-dot shrink-0" />
+                      }
+                    >
+                      <span
+                        class={`shrink-0 flex ${item.resultOk ? "text-mint-400" : "text-rose-400"}`}
+                      >
+                        <Icon name={item.resultOk ? "check" : "x"} size={13} />
+                      </span>
+                    </Show>
+                    <Show
+                      when={item.resultOk === false}
+                      fallback={
+                        <span class="text-ink-300">
+                          Skill {name}
+                          <Show when={item.resultOk === true}>
+                            <span class="text-ink-600"> · loaded</span>
+                          </Show>
+                        </span>
+                      }
+                    >
+                      <span class="text-rose-400">Unable to load skill {name}</span>
+                    </Show>
+                    <Show when={typeof item.durationMs === "number"}>
+                      <span class="text-ink-600 text-xs">{fmtDuration(item.durationMs!)}</span>
+                    </Show>
+                  </div>
+                  <Show when={item.resultOk === false && errMsg}>
+                    <div class="text-xs text-rose-400/80 whitespace-pre-wrap break-all pl-6 pb-1">
+                      {String(errMsg?.["message"] ?? "Skill failed to load.")}
+                    </div>
+                  </Show>
+                </div>
+              );
+            }}
+          </For>
+        </div>
       </Show>
     </div>
   );
@@ -319,6 +428,7 @@ export default function Workspace(props: {
   resume: () => ResumeData | null;
   onHome: () => void;
   onSettings: () => void;
+  onOpenSettingsPage?: (page: string) => void;
   onWorkspaceChanged: (info: WorkspaceInfo) => void;
   onSettingsChanged: () => void;
 }) {
@@ -358,6 +468,8 @@ export default function Workspace(props: {
   const [paletteOpen, setPaletteOpen] = createSignal(false);
   const [paletteQuery, setPaletteQuery] = createSignal("");
   const [paletteIndex, setPaletteIndex] = createSignal(0);
+  const [skillGroupsOpen, setSkillGroupsOpen] = createSignal<Record<number, boolean>>({});
+  const [modelQuery, setModelQuery] = createSignal("");
 
   let transcriptRef: HTMLDivElement | undefined;
   let textareaRef: HTMLTextAreaElement | undefined;
@@ -1176,161 +1288,629 @@ export default function Workspace(props: {
     return liveStatus().get(t.id)?.status ?? "idle";
   };
 
+  // ---- v1.2 rendering: skill grouping + composer -------------------------
+  type RenderRow =
+    | { type: "item"; item: Item }
+    | { type: "skills"; key: number; items: ToolItem[] };
+
+  /** Consecutive load_skill tool items collapse into one activity group. */
+  const renderRows = createMemo<RenderRow[]>(() => {
+    const rows: RenderRow[] = [];
+    let group: ToolItem[] = [];
+    const flush = () => {
+      if (group.length > 0) {
+        rows.push({ type: "skills", key: group[0]!.id, items: group });
+        group = [];
+      }
+    };
+    for (const item of items()) {
+      if (item.kind === "tool" && item.name === "load_skill") {
+        group.push(item);
+      } else {
+        flush();
+        rows.push({ type: "item", item });
+      }
+    }
+    flush();
+    return rows;
+  });
+
+  const currentTitle = createMemo(
+    () => tabs().find((t) => t.id === sessionId())?.title ?? "Session",
+  );
+
+  const modelMenuOptions = createMemo(() => {
+    const q = modelQuery().trim().toLowerCase();
+    return modelOptions().filter((o) => !q || o.label.toLowerCase().includes(q));
+  });
+
+  const currentModelLabel = createMemo(() => {
+    const s = props.settings();
+    if (!s) return { provider: "", model: "Select model" };
+    const opt = modelOptions().find((o) => o.value === currentModelValue());
+    if (opt) {
+      const parts = opt.label.split(" · ");
+      return { provider: parts.slice(1).join(" · "), model: parts[0] ?? opt.label };
+    }
+    return { provider: s.activeProfileId ? "" : "Direct", model: s.model || "Select model" };
+  });
+
+  const toggleSkillGroup = (key: number) =>
+    setSkillGroupsOpen((prev) => ({ ...prev, [key]: !prev[key] }));
+
+  /**
+   * The composer card (v1.2 anatomy): textarea, then a bottom row with
+   * attach +, the Build/Plan menu, the searchable model picker, effort,
+   * and the send (↑) / stop (■) square at the bottom-right. Rendered
+   * centred in the empty state and docked once the session has content.
+   */
+  const composerCard = (placement: "hero" | "dock") => (
+    <div class="relative">
+      <Show when={menu() === "slash" && slashMatches().length > 0}>
+        <div class="fa-menu absolute bottom-full mb-2 left-0 w-72 z-10">
+          <For each={slashMatches()}>
+            {(c) => (
+              <button class="fa-menu-item flex-col !items-start !gap-0.5 py-1.5" onClick={() => pickCommand(c.name)}>
+                <span class="font-mono text-[13px]">/{c.name}</span>
+                <span class="text-xs text-ink-400 truncate max-w-full">{c.description}</span>
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+      <Show when={menu() === "mention" && mentionMatches().length > 0}>
+        <div class="fa-menu absolute bottom-full mb-2 left-0 w-96 max-w-full z-10">
+          <For each={mentionMatches()}>
+            {(f) => (
+              <button
+                class="fa-menu-item font-mono !text-xs truncate"
+                onClick={() => pickMention(f)}
+              >
+                {f}
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+
+      <Show when={attachments().length > 0}>
+        <div class="flex flex-wrap gap-1.5 mb-2">
+          <For each={attachments()}>
+            {(a, i) => (
+              <span class="flex items-center gap-1.5 text-xs bg-ink-800 border border-line rounded-full pl-2.5 pr-1.5 py-1">
+                {a.kind === "file" ? a.path : a.kind === "image" ? `Image · ${a.name}` : a.name}
+                <button
+                  class="w-4 h-4 rounded-full hover:bg-ink-600 leading-none"
+                  onClick={() => setAttachments((prev) => prev.filter((_, j) => j !== i()))}
+                >
+                  ×
+                </button>
+              </span>
+            )}
+          </For>
+        </div>
+      </Show>
+
+      <div class="rounded-xl bg-ink-850 border border-line shadow-raised focus-within:border-line-strong transition-colors">
+        <textarea
+          ref={textareaRef}
+          class="w-full bg-transparent resize-none outline-none px-4 pt-3 pb-1 text-sm max-h-44 placeholder:text-ink-600"
+          rows={3}
+          placeholder={
+            running()
+              ? "Add follow-up, / for commands, @ for context..."
+              : "Ask anything, / for commands, @ for context…"
+          }
+          value={draft()}
+          onInput={(e) => onDraftInput(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              if (running()) {
+                const pref = followUpDefault();
+                void send(e.ctrlKey ? (pref === "steer" ? "queue" : "steer") : pref);
+              } else {
+                void send();
+              }
+            }
+            if (e.key === "Escape") setMenu(null);
+          }}
+        />
+        <div class="flex items-center gap-1 px-2 pb-2">
+          <button
+            class="w-8 h-8 flex items-center justify-center rounded-lg text-ink-300 hover:bg-ink-800 transition-colors shrink-0"
+            title="Attach an image"
+            onClick={() => imageInputRef?.click()}
+          >
+            <Icon name="plus" size={17} />
+          </button>
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            class="hidden"
+            onChange={(e) => onImagePicked(e.currentTarget.files)}
+          />
+
+          {/* Build / Plan menu */}
+          <MenuButton
+            dropUp={placement === "dock"}
+            menuClass="min-w-[160px]"
+            trigger={() => (
+              <span
+                class={`flex items-center gap-1.5 h-8 px-2 rounded-lg hover:bg-ink-800 text-[13px] font-medium transition-colors ${
+                  mode() === "build" ? "text-ember-300" : "text-plan-400"
+                }`}
+              >
+                {mode() === "build" ? "Build" : "Plan"}
+                <span class="text-ink-600">
+                  <Icon name="chevronDown" size={13} />
+                </span>
+              </span>
+            )}
+          >
+            {(close) => (
+              <div class="flex flex-col">
+                {(["build", "plan"] as const).map((m) => (
+                  <button
+                    class="fa-menu-item capitalize"
+                    onClick={() => {
+                      switchMode(m);
+                      close();
+                    }}
+                  >
+                    <span class="w-4 shrink-0 text-ink-300">
+                      <Show when={mode() === m}>
+                        <Icon name="check" size={13} />
+                      </Show>
+                    </span>
+                    {m}
+                  </button>
+                ))}
+              </div>
+            )}
+          </MenuButton>
+
+          {/* Model picker */}
+          <MenuButton
+            dropUp={placement === "dock"}
+            menuClass="w-[340px] max-w-[86vw]"
+            trigger={() => (
+              <span class="flex items-center gap-1.5 h-8 px-2 rounded-lg hover:bg-ink-800 text-[13px] transition-colors max-w-[280px]">
+                <Show when={currentModelLabel().provider}>
+                  <span class="text-ink-600 truncate shrink-[2]">{currentModelLabel().provider}</span>
+                  <span class="text-ink-600 shrink-0">/</span>
+                </Show>
+                <span class="truncate">{currentModelLabel().model}</span>
+                <span class="text-ink-600 shrink-0">
+                  <Icon name="chevronDown" size={13} />
+                </span>
+              </span>
+            )}
+          >
+            {(close) => (
+              <div>
+                <input
+                  class="w-full bg-ink-950/60 border border-line rounded-md h-8 px-2.5 text-[13px] outline-none focus:border-line-strong placeholder:text-ink-600 mb-1.5"
+                  placeholder="Search models"
+                  value={modelQuery()}
+                  onInput={(e) => setModelQuery(e.currentTarget.value)}
+                  onClick={(e) => e.stopPropagation()}
+                />
+                <div class="max-h-56 overflow-y-auto flex flex-col">
+                  <For each={modelMenuOptions()}>
+                    {(o) => {
+                      const parts = o.label.split(" · ");
+                      return (
+                        <button
+                          class="fa-menu-item"
+                          data-active={o.value === currentModelValue() ? "true" : undefined}
+                          onClick={() => {
+                            void pickModel(o.value);
+                            setModelQuery("");
+                            close();
+                          }}
+                        >
+                          <span class="w-4 shrink-0 text-ink-300">
+                            <Show when={o.value === currentModelValue()}>
+                              <Icon name="check" size={13} />
+                            </Show>
+                          </span>
+                          <span class="truncate flex-1">{parts[0]}</span>
+                          <span class="text-xs text-ink-600 truncate">{parts.slice(1).join(" · ")}</span>
+                        </button>
+                      );
+                    }}
+                  </For>
+                  <Show when={modelMenuOptions().length === 0}>
+                    <div class="px-2 py-2 text-[13px] text-ink-400">
+                      No models yet — add a provider in Settings.
+                    </div>
+                  </Show>
+                </div>
+                <div class="border-t border-line mt-1.5 pt-1.5">
+                  <button
+                    class="fa-menu-item text-ink-300"
+                    onClick={() => {
+                      close();
+                      if (props.onOpenSettingsPage) props.onOpenSettingsPage("models");
+                      else props.onSettings();
+                    }}
+                  >
+                    <span class="w-4 shrink-0 flex">
+                      <Icon name="gear" size={13} />
+                    </span>
+                    Manage models
+                  </button>
+                </div>
+              </div>
+            )}
+          </MenuButton>
+
+          <select
+            class="h-8 bg-transparent hover:bg-ink-800 rounded-lg text-xs text-ink-400 px-1.5 outline-none cursor-pointer transition-colors shrink-0"
+            value={effort()}
+            onChange={(e) => setEffort(e.currentTarget.value as EffortSetting)}
+            title="Reasoning effort"
+          >
+            <option value="auto">Effort · auto</option>
+            <option value="low">Effort · low</option>
+            <option value="medium">Effort · medium</option>
+            <option value="high">Effort · high</option>
+          </select>
+
+          <div class="flex-1" />
+
+          <Show
+            when={running()}
+            fallback={
+              <button
+                class="w-8 h-8 rounded-lg bg-ink-750 text-ink-100 flex items-center justify-center hover:bg-ink-700 disabled:opacity-40 transition-colors shrink-0"
+                aria-label="Send"
+                title="Send"
+                disabled={!draft().trim() && attachments().length === 0}
+                onClick={() => void send()}
+              >
+                <Icon name="arrowUp" size={16} />
+              </button>
+            }
+          >
+            <button
+              class="h-8 px-2.5 rounded-lg text-[13px] text-ink-300 hover:bg-ink-800 disabled:opacity-40 transition-colors"
+              disabled={!draft().trim()}
+              onClick={() => void send("steer")}
+            >
+              Steer
+            </button>
+            <button
+              class="h-8 px-2.5 rounded-lg text-[13px] text-ink-300 hover:bg-ink-800 disabled:opacity-40 transition-colors"
+              disabled={!draft().trim()}
+              onClick={() => void send("queue")}
+            >
+              Queue
+            </button>
+            <button
+              class="w-8 h-8 rounded-lg bg-ink-100 text-ink-950 flex items-center justify-center hover:opacity-85 disabled:opacity-40 transition-opacity shrink-0"
+              aria-label="Stop"
+              disabled={stopGuard()}
+              title={stopGuard() ? "Just a moment…" : "Stop"}
+              onClick={() => void stop()}
+            >
+              <Icon name="stop" size={13} />
+            </button>
+          </Show>
+        </div>
+      </div>
+      <Show when={error()}>
+        <div class="mt-2 text-xs text-rose-400">{error()}</div>
+      </Show>
+    </div>
+  );
+
   return (
     <div class="h-full flex flex-col">
-      {/* Header */}
-      <header class="flex items-center gap-2 px-4 py-2.5 border-b border-ink-800 shrink-0">
-        <button class="p-1.5 rounded-md hover:bg-ink-800" title="Home" onClick={props.onHome}>
-          <Logo size={22} />
-        </button>
-        <div class="min-w-0">
-          <div class="font-semibold leading-tight truncate">{props.workspace.name}</div>
-          <div class="text-[11px] text-ink-400 font-mono truncate max-w-[420px]">
-            {props.workspace.root}
-            <Show when={gitStatus()?.branch}>
-              <span> · ⎇ {gitStatus()?.branch}</span>
-            </Show>
-          </div>
-        </div>
-        <div class="flex-1" />
+      {/* Session tabs along the very top (v1.2) */}
+      <div class="flex items-center gap-1 px-2 h-11 border-b border-line-soft shrink-0">
         <button
-          class="px-2.5 py-1.5 rounded-md bg-ink-800 hover:bg-ink-700 text-xs"
+          class="flex items-center justify-center w-7 h-7 rounded-lg bg-ink-800 shrink-0"
+          title="Home"
+          onClick={props.onHome}
+        >
+          <Logo size={17} />
+        </button>
+        <div class="flex items-center gap-1 overflow-x-auto min-w-0 flex-1 px-1">
+          <For each={tabs()}>
+            {(t) => (
+              <button
+                class={`flex items-center gap-2 h-8 px-3 rounded-lg text-[13px] whitespace-nowrap transition-colors ${
+                  t.id === sessionId()
+                    ? "bg-ink-850 text-ink-100"
+                    : "text-ink-400 hover:bg-ink-800/60 hover:text-ink-200"
+                }`}
+                onClick={() => void switchTab(t.id)}
+              >
+                <span class={t.id === sessionId() ? "text-ink-400" : "text-ink-600"}>
+                  <Icon name="monitor" size={14} />
+                </span>
+                <Show when={tabStatus(t) === "running"}>
+                  <span class="w-2 h-2 rounded-full bg-ember-400 pulse-dot shrink-0" title="Running" />
+                </Show>
+                <Show when={tabStatus(t) === "needs_input"}>
+                  <span
+                    class="w-4 h-4 rounded-full bg-gold-400 text-ink-950 text-[10px] font-bold flex items-center justify-center shrink-0"
+                    title="Needs your input"
+                  >
+                    !
+                  </span>
+                </Show>
+                {t.title ?? "Session"}
+              </button>
+            )}
+          </For>
+          <button
+            class="p-1.5 rounded-md text-ink-400 hover:bg-ink-800 hover:text-ink-100 shrink-0"
+            title="New session"
+            onClick={() => void newSession()}
+          >
+            <Icon name="plus" size={15} />
+          </button>
+        </div>
+        <button
+          class="h-7 px-2 rounded-md text-xs text-ink-400 hover:bg-ink-800 transition-colors shrink-0"
           title="Command palette (Ctrl+K)"
           onClick={() => setPaletteOpen(true)}
         >
           ⌘K
         </button>
         <button
-          class="px-2.5 py-1.5 rounded-md bg-ink-800 hover:bg-ink-700 text-xs disabled:opacity-40"
-          disabled={!undo()?.available}
-          title={undo()?.label ?? "No checkpoint yet"}
-          onClick={() => void doUndo()}
+          class="h-7 px-2.5 rounded-md text-[13px] text-ink-300 hover:bg-ink-800 hover:text-ink-100 transition-colors shrink-0"
+          onClick={props.onSettings}
         >
-          Undo turn
-        </button>
-        <button class="px-2.5 py-1.5 rounded-md bg-ink-800 hover:bg-ink-700 text-xs" onClick={() => void doWorktree()}>
-          Worktree
-        </button>
-        <button class="px-2.5 py-1.5 rounded-md bg-ink-800 hover:bg-ink-700 text-xs" onClick={() => void openVsCode()}>
-          VS Code
-        </button>
-        <button class="px-2.5 py-1.5 rounded-md bg-ink-800 hover:bg-ink-700 text-xs" onClick={() => void doExport("markdown")}>
-          Export MD
-        </button>
-        <button class="px-2.5 py-1.5 rounded-md bg-ink-800 hover:bg-ink-700 text-xs" onClick={() => void doExport("json")}>
-          Export JSON
-        </button>
-        <button
-          class={`px-2.5 py-1.5 rounded-md text-xs ${panelOpen() ? "bg-ink-700" : "bg-ink-800 hover:bg-ink-700"}`}
-          onClick={() => setPanelOpen(!panelOpen())}
-        >
-          Review
-        </button>
-        <button class="px-2.5 py-1.5 rounded-md bg-ink-800 hover:bg-ink-700 text-xs" onClick={props.onSettings}>
           Settings
-        </button>
-      </header>
-
-      {/* Session tabs with live status (v1.1) */}
-      <div class="flex items-center gap-1 px-3 py-1.5 border-b border-ink-800 overflow-x-auto shrink-0">
-        <For each={tabs()}>
-          {(t) => (
-            <button
-              class={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs whitespace-nowrap ${
-                t.id === sessionId() ? "bg-ember-500 text-ink-950 font-medium" : "bg-ink-800 hover:bg-ink-700"
-              }`}
-              onClick={() => void switchTab(t.id)}
-            >
-              <Show when={tabStatus(t) === "running"}>
-                <span class="w-2 h-2 rounded-full bg-ember-400 pulse-dot shrink-0" title="Running" />
-              </Show>
-              <Show when={tabStatus(t) === "needs_input"}>
-                <span
-                  class="w-4 h-4 rounded-full bg-gold-400 text-ink-950 text-[10px] font-bold flex items-center justify-center shrink-0"
-                  title="Needs your input"
-                >
-                  !
-                </span>
-              </Show>
-              {t.title ?? "Untitled"}
-            </button>
-          )}
-        </For>
-        <button
-          class="px-3 py-1 rounded-full text-xs bg-ink-800 hover:bg-ink-700 whitespace-nowrap"
-          onClick={() => void newSession()}
-        >
-          + New session
         </button>
       </div>
 
       <div class="flex-1 flex min-h-0">
         {/* Conversation column */}
         <div class="flex-1 flex flex-col min-w-0">
+          {/* Session header: title + actions left, context + panel right */}
+          <div class="flex items-center gap-2 px-4 h-11 shrink-0">
+            <span class="text-ink-600 flex">
+              <Icon name="monitor" size={15} />
+            </span>
+            <span class="text-[13px] font-medium truncate">{currentTitle()}</span>
+            <MenuButton
+              menuClass="min-w-[220px]"
+              trigger={() => (
+                <span class="flex p-1 rounded-md text-ink-400 hover:bg-ink-800 hover:text-ink-100 transition-colors">
+                  <Icon name="dots" size={15} />
+                </span>
+              )}
+            >
+              {(close) => (
+                <div class="flex flex-col">
+                  <button
+                    class="fa-menu-item"
+                    onClick={() => {
+                      close();
+                      void newSession();
+                    }}
+                  >
+                    <span class="w-4 shrink-0 flex text-ink-400">
+                      <Icon name="plus" size={13} />
+                    </span>
+                    New session
+                  </button>
+                  <button
+                    class="fa-menu-item"
+                    disabled={!undo()?.available}
+                    title={undo()?.label ?? "No checkpoint yet"}
+                    onClick={() => {
+                      close();
+                      void doUndo();
+                    }}
+                  >
+                    <span class="w-4 shrink-0 flex text-ink-400">
+                      <Icon name="undo" size={13} />
+                    </span>
+                    Undo turn
+                  </button>
+                  <button
+                    class="fa-menu-item"
+                    onClick={() => {
+                      close();
+                      void doWorktree();
+                    }}
+                  >
+                    <span class="w-4 shrink-0 flex text-ink-400">
+                      <Icon name="branch" size={13} />
+                    </span>
+                    Create worktree copy
+                  </button>
+                  <button
+                    class="fa-menu-item"
+                    onClick={() => {
+                      close();
+                      void openVsCode();
+                    }}
+                  >
+                    <span class="w-4 shrink-0 flex text-ink-400">
+                      <Icon name="external" size={13} />
+                    </span>
+                    Open in VS Code
+                  </button>
+                  <div class="border-t border-line my-1.5" />
+                  <button
+                    class="fa-menu-item"
+                    onClick={() => {
+                      close();
+                      void doExport("markdown");
+                    }}
+                  >
+                    <span class="w-4 shrink-0 flex text-ink-400">
+                      <Icon name="export_" size={13} />
+                    </span>
+                    Export as Markdown
+                  </button>
+                  <button
+                    class="fa-menu-item"
+                    onClick={() => {
+                      close();
+                      void doExport("json");
+                    }}
+                  >
+                    <span class="w-4 shrink-0 flex text-ink-400">
+                      <Icon name="export_" size={13} />
+                    </span>
+                    Export as JSON
+                  </button>
+                </div>
+              )}
+            </MenuButton>
+            <div class="flex-1" />
+            <Show when={context()}>
+              <div
+                class="flex items-center gap-1.5 text-xs text-ink-400"
+                title={`Context: ${context()!.tokens.toLocaleString()} / ${context()!.window.toLocaleString()} tokens`}
+              >
+                <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                  <circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--color-ink-750)" stroke-width="2" />
+                  <circle
+                    cx="7"
+                    cy="7"
+                    r="5.5"
+                    fill="none"
+                    stroke={
+                      context()!.percent > 85
+                        ? "var(--color-rose-400)"
+                        : context()!.percent > 60
+                          ? "var(--color-gold-400)"
+                          : "var(--color-ember-400)"
+                    }
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-dasharray={`${(Math.min(100, context()!.percent) / 100) * 34.6} 34.6`}
+                    transform="rotate(-90 7 7)"
+                  />
+                </svg>
+                {Math.round(context()!.percent)}%
+              </div>
+            </Show>
+            <button
+              class={`p-1.5 rounded-md transition-colors ${
+                panelOpen() ? "bg-ink-800 text-ink-100" : "text-ink-400 hover:bg-ink-800 hover:text-ink-100"
+              }`}
+              title="Toggle review panel"
+              onClick={() => setPanelOpen(!panelOpen())}
+            >
+              <Icon name="panelRight" size={15} />
+            </button>
+          </div>
+
           <div class="relative flex-1 min-h-0">
             <div
               ref={transcriptRef}
-              class="h-full overflow-y-auto px-5 py-4"
+              class="h-full overflow-y-auto"
               onScroll={onTranscriptScroll}
             >
-              <div class="max-w-3xl mx-auto flex flex-col gap-3">
-                <Show when={items().length === 0}>
-                  <div class="text-center text-ink-400 mt-16">
-                    <p class="text-lg text-ink-200 mb-1">What should we build?</p>
-                    <p class="text-sm">
-                      Describe a task. Use <span class="font-mono">@file</span> to attach files,
-                      <span class="font-mono"> /</span> for commands, <span class="font-mono">Ctrl+K</span> for
-                      the command palette. Plan mode explores read-only; Build mode makes changes
-                      under the approval policy you set.
+              <Show
+                when={items().length > 0}
+                fallback={
+                  <div class="flex flex-col items-center px-6 pt-[11vh]">
+                    <div class="fa-wordmark text-[58px] leading-none">ForgeAgent</div>
+                    <div class="w-full max-w-[880px] mt-10">{composerCard("hero")}</div>
+                    <div class="flex items-center gap-1.5 mt-2.5">
+                      <button
+                        class="flex h-7 items-center gap-1.5 rounded px-1.5 pr-2 text-[13px] text-ink-400 transition-colors hover:bg-ink-800 hover:text-ink-100"
+                        title={props.workspace.root}
+                        onClick={props.onHome}
+                      >
+                        <Avatar name={props.workspace.name} size={16} />
+                        {props.workspace.name}
+                        <Icon name="chevronDown" size={12} />
+                      </button>
+                      <span class="flex h-7 items-center gap-1.5 rounded px-2 text-[13px] text-ink-400">
+                        <Icon name="branch" size={13} />
+                        {gitStatus()?.isRepo ? (gitStatus()?.branch ?? "detached") : "No Git"}
+                      </span>
+                    </div>
+                    <p class="mt-8 text-[13px] text-ink-600 text-center max-w-[520px] leading-5">
+                      Describe a task. Plan mode explores read-only; Build mode makes changes
+                      under the approval policy you set in Settings.
                     </p>
                   </div>
-                </Show>
-                <For each={items()}>
-                  {(item) => (
-                    <>
-                      <Show when={item.kind === "user"}>
-                        <div class="self-end max-w-[85%] bg-ink-800 rounded-2xl rounded-br-md px-4 py-2.5 whitespace-pre-wrap text-sm">
-                          {(item as Extract<Item, { kind: "user" }>).text}
-                        </div>
-                      </Show>
-                      <Show when={item.kind === "assistant"}>
-                        <div class="text-sm leading-relaxed">
-                          <Markdown text={(item as Extract<Item, { kind: "assistant" }>).text} />
-                          <Show when={(item as Extract<Item, { kind: "assistant" }>).streaming}>
-                            <span class="pulse-dot inline-block w-2 h-2 ml-1 rounded-full bg-ember-400 align-middle" />
-                          </Show>
-                        </div>
-                      </Show>
-                      <Show when={item.kind === "tool"}>
-                        <ToolRow item={item as ToolItem} />
-                      </Show>
-                      <Show when={item.kind === "steering"}>
-                        <div class="self-end max-w-[85%] border border-sky-400/40 bg-sky-400/10 rounded-2xl rounded-br-md px-4 py-2 text-sm">
-                          <span class="text-[10px] uppercase tracking-wide text-sky-400 block mb-0.5">
-                            Steering
-                          </span>
-                          {(item as Extract<Item, { kind: "steering" }>).text}
-                        </div>
-                      </Show>
-                      <Show when={item.kind === "note"}>
-                        <div
-                          class={`text-xs px-3 py-2 rounded-lg ${
-                            (item as Extract<Item, { kind: "note" }>).tone === "error"
-                              ? "text-rose-400 bg-rose-400/10 border border-rose-400/30"
-                              : "text-ink-400 bg-ink-900 border border-ink-800"
-                          }`}
-                        >
-                          {(item as Extract<Item, { kind: "note" }>).text}
-                        </div>
-                      </Show>
-                    </>
-                  )}
-                </For>
-              </div>
+                }
+              >
+                <div class="mx-auto w-full max-w-[840px] px-6 py-6 flex flex-col gap-4">
+                  <For each={renderRows()}>
+                    {(row) => (
+                      <>
+                        <Show when={row.type === "skills"}>
+                          <SkillGroup
+                            items={(row as Extract<RenderRow, { type: "skills" }>).items}
+                            open={!!skillGroupsOpen()[(row as Extract<RenderRow, { type: "skills" }>).key]}
+                            onToggle={() =>
+                              toggleSkillGroup((row as Extract<RenderRow, { type: "skills" }>).key)
+                            }
+                          />
+                        </Show>
+                        <Show when={row.type === "item"}>
+                          {(() => {
+                            const item = (row as Extract<RenderRow, { type: "item" }>).item;
+                            return (
+                              <>
+                                <Show when={item.kind === "user"}>
+                                  <div class="self-end w-fit max-w-[min(82%,64ch)] bg-ink-800 rounded-[10px] px-3 py-2 whitespace-pre-wrap text-sm leading-[1.5]">
+                                    {(item as Extract<Item, { kind: "user" }>).text}
+                                  </div>
+                                </Show>
+                                <Show when={item.kind === "assistant"}>
+                                  <div class="text-sm leading-[1.5]">
+                                    <Markdown text={(item as Extract<Item, { kind: "assistant" }>).text} />
+                                    <Show when={(item as Extract<Item, { kind: "assistant" }>).streaming}>
+                                      <span class="pulse-dot inline-block w-2 h-2 ml-1 rounded-full bg-ember-400 align-middle" />
+                                    </Show>
+                                  </div>
+                                </Show>
+                                <Show when={item.kind === "tool"}>
+                                  <ToolRow item={item as ToolItem} />
+                                </Show>
+                                <Show when={item.kind === "steering"}>
+                                  <div class="self-end w-fit max-w-[min(82%,64ch)] bg-ink-800 border border-sky-400/30 rounded-[10px] px-3 py-2 text-sm leading-[1.5]">
+                                    <span class="text-[10px] uppercase tracking-wide text-sky-400 block mb-0.5">
+                                      Steering
+                                    </span>
+                                    {(item as Extract<Item, { kind: "steering" }>).text}
+                                  </div>
+                                </Show>
+                                <Show when={item.kind === "note"}>
+                                  <Show
+                                    when={(item as Extract<Item, { kind: "note" }>).tone === "error"}
+                                    fallback={
+                                      <div class="text-xs text-ink-600 text-center py-0.5">
+                                        {(item as Extract<Item, { kind: "note" }>).text}
+                                      </div>
+                                    }
+                                  >
+                                    <div class="text-xs text-rose-400 bg-danger-bg border border-rose-400/25 rounded-lg px-3 py-2">
+                                      {(item as Extract<Item, { kind: "note" }>).text}
+                                    </div>
+                                  </Show>
+                                </Show>
+                              </>
+                            );
+                          })()}
+                        </Show>
+                      </>
+                    )}
+                  </For>
+                </div>
+              </Show>
             </div>
-            <Show when={!stick()}>
+            <Show when={!stick() && items().length > 0}>
               <button
-                class="absolute bottom-3 right-4 px-3 py-1.5 rounded-full bg-ink-700 hover:bg-ink-600 text-xs shadow-lg border border-ink-600"
+                class="absolute bottom-3 right-4 px-3 py-1.5 rounded-full bg-ink-750 hover:bg-ink-700 text-xs shadow-overlay border border-line"
                 onClick={jumpToLatest}
               >
                 ↓ Jump to latest
@@ -1338,350 +1918,182 @@ export default function Workspace(props: {
             </Show>
           </div>
 
-          {/* Plan card */}
-          <Show when={plan().length > 0}>
-            <div class="mx-5 mb-2 max-w-3xl w-full self-center bg-ink-900 border border-ink-700 rounded-xl px-4 py-3">
-              <div class="text-xs font-semibold uppercase tracking-wide text-ink-300 mb-2">Plan</div>
-              <div class="flex flex-col gap-1.5">
-                <For each={plan()}>
-                  {(p) => (
-                    <div class="flex items-center gap-2 text-sm">
-                      <span
-                        class={`w-4 h-4 rounded border flex items-center justify-center text-[10px] shrink-0 ${
-                          p.status === "done"
-                            ? "bg-mint-400 border-mint-400 text-ink-950"
-                            : p.status === "in_progress"
-                              ? "border-ember-400 text-ember-400 pulse-dot"
-                              : "border-ink-600 text-transparent"
-                        }`}
-                      >
-                        ✓
-                      </span>
-                      <span class={p.status === "done" ? "text-ink-400 line-through" : ""}>{p.text}</span>
+          {/* Plan / approval / question cards + docked composer */}
+          <Show when={items().length > 0 || plan().length > 0 || approval() || question()}>
+            <div class="shrink-0 px-6 pb-4">
+              <div class="mx-auto w-full max-w-[840px]">
+                {/* Plan card */}
+                <Show when={plan().length > 0}>
+                  <div class="mb-2 bg-ink-850 border border-line rounded-lg px-4 py-3">
+                    <div class="text-[11px] font-semibold uppercase tracking-wide text-ink-400 mb-2">Plan</div>
+                    <div class="flex flex-col gap-1.5">
+                      <For each={plan()}>
+                        {(p) => (
+                          <div class="flex items-center gap-2 text-sm">
+                            <span
+                              class={`w-4 h-4 rounded border flex items-center justify-center text-[10px] shrink-0 ${
+                                p.status === "done"
+                                  ? "bg-ember-500 border-ember-500 text-white"
+                                  : p.status === "in_progress"
+                                    ? "border-ember-400 text-ember-400 pulse-dot"
+                                    : "border-ink-600 text-transparent"
+                              }`}
+                            >
+                              ✓
+                            </span>
+                            <span class={p.status === "done" ? "text-ink-400 line-through" : ""}>{p.text}</span>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </div>
+                </Show>
+
+                {/* Approval card */}
+                <Show when={approval()}>
+                  {(req) => (
+                    <div
+                      class="mb-2 bg-warning-bg/50 border border-gold-400/40 rounded-lg px-4 py-3"
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          void rpc("approval:respond", {
+                            approvalId: req().approvalId,
+                            approved: false,
+                          }).then(() => setApproval(null));
+                        }
+                      }}
+                    >
+                      <div class="flex items-center gap-2 mb-1">
+                        <span class="text-gold-400 flex">
+                          <Icon name="alert" size={15} />
+                        </span>
+                        <span class="font-semibold text-sm">Approval needed</span>
+                        <span class="font-mono text-xs bg-ink-800 rounded px-1.5 py-0.5">{req().tool}</span>
+                        <Show when={req().kind}>
+                          <span class="text-xs text-ink-400">{req().kind}</span>
+                        </Show>
+                        <div class="flex-1" />
+                        <span class="text-[11px] text-ink-400">Enter approves · Esc denies</span>
+                      </div>
+                      <div class="text-sm mb-1">{req().summary}</div>
+                      <Show when={req().detail}>
+                        <pre class="text-xs text-ink-300 whitespace-pre-wrap break-all max-h-32 overflow-y-auto bg-ink-950/60 rounded-md p-2 mb-2">
+                          {req().detail}
+                        </pre>
+                      </Show>
+                      <div class="flex gap-2">
+                        <button
+                          ref={approveBtnRef}
+                          class="px-3.5 py-1.5 rounded-lg bg-ember-500 hover:bg-ember-600 text-white text-sm font-medium transition-colors"
+                          onClick={() =>
+                            void rpc("approval:respond", { approvalId: req().approvalId, approved: true }).then(() =>
+                              setApproval(null),
+                            )
+                          }
+                        >
+                          Approve
+                        </button>
+                        <button
+                          class="px-3.5 py-1.5 rounded-lg border border-line hover:bg-ink-800 text-sm transition-colors"
+                          onClick={() =>
+                            void rpc("approval:respond", { approvalId: req().approvalId, approved: false }).then(() =>
+                              setApproval(null),
+                            )
+                          }
+                        >
+                          Deny
+                        </button>
+                      </div>
                     </div>
                   )}
-                </For>
-              </div>
-            </div>
-          </Show>
-
-          {/* Approval card */}
-          <Show when={approval()}>
-            {(req) => (
-              <div
-                class="mx-5 mb-2 max-w-3xl w-full self-center bg-gold-400/10 border border-gold-400/50 rounded-xl px-4 py-3"
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    void rpc("approval:respond", {
-                      approvalId: req().approvalId,
-                      approved: false,
-                    }).then(() => setApproval(null));
-                  }
-                }}
-              >
-                <div class="flex items-center gap-2 mb-1">
-                  <span class="text-gold-400 font-semibold text-sm">Approval needed</span>
-                  <span class="font-mono text-xs bg-ink-800 rounded px-1.5 py-0.5">{req().tool}</span>
-                  <Show when={req().kind}>
-                    <span class="text-xs text-ink-400">{req().kind}</span>
-                  </Show>
-                  <span class="text-[11px] text-ink-400">Enter approves · Esc denies</span>
-                </div>
-                <div class="text-sm mb-1">{req().summary}</div>
-                <Show when={req().detail}>
-                  <pre class="text-xs text-ink-300 whitespace-pre-wrap break-all max-h-32 overflow-y-auto bg-ink-950/60 rounded p-2 mb-2">
-                    {req().detail}
-                  </pre>
                 </Show>
-                <div class="flex gap-2">
-                  <button
-                    ref={approveBtnRef}
-                    class="px-3 py-1.5 rounded-md bg-mint-400 text-ink-950 text-sm font-medium"
-                    onClick={() =>
-                      void rpc("approval:respond", { approvalId: req().approvalId, approved: true }).then(() =>
-                        setApproval(null),
-                      )
-                    }
-                  >
-                    Approve
-                  </button>
-                  <button
-                    class="px-3 py-1.5 rounded-md bg-ink-800 hover:bg-ink-700 text-sm"
-                    onClick={() =>
-                      void rpc("approval:respond", { approvalId: req().approvalId, approved: false }).then(() =>
-                        setApproval(null),
-                      )
-                    }
-                  >
-                    Deny
-                  </button>
-                </div>
-              </div>
-            )}
-          </Show>
 
-          {/* Question card */}
-          <Show when={question()}>
-            {(q) => (
-              <div class="mx-5 mb-2 max-w-3xl w-full self-center bg-sky-400/10 border border-sky-400/50 rounded-xl px-4 py-3">
-                <div class="text-sky-400 font-semibold text-sm mb-1">The agent asks</div>
-                <div class="text-sm mb-2 whitespace-pre-wrap">{q().question}</div>
-                <Show when={(q().options?.length ?? 0) > 0}>
-                  <div class="flex flex-wrap gap-2 mb-2">
-                    <For each={q().options ?? []}>
-                      {(opt) => (
+                {/* Question card */}
+                <Show when={question()}>
+                  {(q) => (
+                    <div class="mb-2 bg-info-bg/60 border border-sky-400/40 rounded-lg px-4 py-3">
+                      <div class="text-sky-400 font-semibold text-sm mb-1">The agent asks</div>
+                      <div class="text-sm mb-2 whitespace-pre-wrap">{q().question}</div>
+                      <Show when={(q().options?.length ?? 0) > 0}>
+                        <div class="flex flex-wrap gap-2 mb-2">
+                          <For each={q().options ?? []}>
+                            {(opt) => (
+                              <button
+                                class="px-3 py-1.5 rounded-lg bg-ink-800 hover:bg-ink-750 text-sm transition-colors"
+                                onClick={() =>
+                                  void rpc("question:respond", { questionId: q().questionId, answer: opt }).then(() =>
+                                    setQuestion(null),
+                                  )
+                                }
+                              >
+                                {opt}
+                              </button>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                      <div class="flex gap-2">
+                        <input
+                          ref={questionInputRef}
+                          class="flex-1 bg-ink-950/60 border border-line rounded-lg px-3 py-1.5 text-sm outline-none focus:border-sky-400"
+                          placeholder="Type an answer…"
+                          value={questionText()}
+                          onInput={(e) => setQuestionText(e.currentTarget.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && questionText().trim()) {
+                              void rpc("question:respond", {
+                                questionId: q().questionId,
+                                answer: questionText().trim(),
+                              }).then(() => setQuestion(null));
+                            }
+                            if (e.key === "Escape") {
+                              void rpc("question:respond", {
+                                questionId: q().questionId,
+                                answer: null,
+                              }).then(() => setQuestion(null));
+                            }
+                          }}
+                        />
                         <button
-                          class="px-3 py-1.5 rounded-md bg-ink-800 hover:bg-ink-700 text-sm"
+                          class="px-3.5 py-1.5 rounded-lg bg-ember-500 hover:bg-ember-600 text-white text-sm font-medium disabled:opacity-40 transition-colors"
+                          disabled={!questionText().trim()}
                           onClick={() =>
-                            void rpc("question:respond", { questionId: q().questionId, answer: opt }).then(() =>
+                            void rpc("question:respond", {
+                              questionId: q().questionId,
+                              answer: questionText().trim(),
+                            }).then(() => setQuestion(null))
+                          }
+                        >
+                          Answer
+                        </button>
+                        <button
+                          class="px-3 py-1.5 rounded-lg border border-line hover:bg-ink-800 text-sm transition-colors"
+                          onClick={() =>
+                            void rpc("question:respond", { questionId: q().questionId, answer: null }).then(() =>
                               setQuestion(null),
                             )
                           }
                         >
-                          {opt}
+                          Skip
                         </button>
-                      )}
-                    </For>
-                  </div>
-                </Show>
-                <div class="flex gap-2">
-                  <input
-                    ref={questionInputRef}
-                    class="flex-1 bg-ink-900 border border-ink-700 rounded-md px-3 py-1.5 text-sm outline-none focus:border-sky-400"
-                    placeholder="Type an answer…"
-                    value={questionText()}
-                    onInput={(e) => setQuestionText(e.currentTarget.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && questionText().trim()) {
-                        void rpc("question:respond", {
-                          questionId: q().questionId,
-                          answer: questionText().trim(),
-                        }).then(() => setQuestion(null));
-                      }
-                      if (e.key === "Escape") {
-                        void rpc("question:respond", {
-                          questionId: q().questionId,
-                          answer: null,
-                        }).then(() => setQuestion(null));
-                      }
-                    }}
-                  />
-                  <button
-                    class="px-3 py-1.5 rounded-md bg-sky-400 text-ink-950 text-sm font-medium disabled:opacity-40"
-                    disabled={!questionText().trim()}
-                    onClick={() =>
-                      void rpc("question:respond", {
-                        questionId: q().questionId,
-                        answer: questionText().trim(),
-                      }).then(() => setQuestion(null))
-                    }
-                  >
-                    Answer
-                  </button>
-                  <button
-                    class="px-3 py-1.5 rounded-md bg-ink-800 hover:bg-ink-700 text-sm"
-                    onClick={() =>
-                      void rpc("question:respond", { questionId: q().questionId, answer: null }).then(() =>
-                        setQuestion(null),
-                      )
-                    }
-                  >
-                    Skip
-                  </button>
-                </div>
-              </div>
-            )}
-          </Show>
-
-          {/* Composer */}
-          <div class="px-5 pb-4 shrink-0">
-            <div class="max-w-3xl mx-auto relative">
-              <Show when={menu() === "slash" && slashMatches().length > 0}>
-                <div class="absolute bottom-full mb-2 left-0 w-72 bg-ink-850 border border-ink-700 rounded-xl shadow-xl overflow-hidden z-10">
-                  <For each={slashMatches()}>
-                    {(c) => (
-                      <button
-                        class="w-full text-left px-3 py-2 hover:bg-ink-750 flex flex-col"
-                        onClick={() => pickCommand(c.name)}
-                      >
-                        <span class="font-mono text-sm">/{c.name}</span>
-                        <span class="text-xs text-ink-400 truncate">{c.description}</span>
-                      </button>
-                    )}
-                  </For>
-                </div>
-              </Show>
-              <Show when={menu() === "mention" && mentionMatches().length > 0}>
-                <div class="absolute bottom-full mb-2 left-0 w-96 bg-ink-850 border border-ink-700 rounded-xl shadow-xl overflow-hidden z-10">
-                  <For each={mentionMatches()}>
-                    {(f) => (
-                      <button
-                        class="w-full text-left px-3 py-2 hover:bg-ink-750 font-mono text-xs truncate"
-                        onClick={() => pickMention(f)}
-                      >
-                        {f}
-                      </button>
-                    )}
-                  </For>
-                </div>
-              </Show>
-
-              <Show when={attachments().length > 0}>
-                <div class="flex flex-wrap gap-1.5 mb-2">
-                  <For each={attachments()}>
-                    {(a, i) => (
-                      <span class="flex items-center gap-1.5 text-xs bg-ink-800 border border-ink-700 rounded-full pl-2.5 pr-1.5 py-1">
-                        {a.kind === "file" ? a.path : a.kind === "image" ? `🖼 ${a.name}` : a.name}
-                        <button
-                          class="w-4 h-4 rounded-full hover:bg-ink-600 leading-none"
-                          onClick={() => setAttachments((prev) => prev.filter((_, j) => j !== i()))}
-                        >
-                          ×
-                        </button>
-                      </span>
-                    )}
-                  </For>
-                </div>
-              </Show>
-
-              <div class="bg-ink-900 border border-ink-700 rounded-2xl focus-within:border-ember-500 transition-colors">
-                <textarea
-                  ref={textareaRef}
-                  class="w-full bg-transparent resize-none outline-none px-4 pt-3 pb-1 text-sm max-h-44"
-                  rows={3}
-                  placeholder={
-                    running()
-                      ? "Steer the running agent, or queue a follow-up…"
-                      : "Describe the task…  (@ file, / command, Enter to send)"
-                  }
-                  value={draft()}
-                  onInput={(e) => onDraftInput(e.currentTarget.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void send(running() ? "steer" : undefined);
-                    }
-                    if (e.key === "Escape") setMenu(null);
-                  }}
-                />
-                <div class="flex items-center gap-2 px-3 pb-2.5">
-                  <div class="flex rounded-lg overflow-hidden border border-ink-700 text-xs">
-                    <button
-                      class={`px-2.5 py-1.5 ${mode() === "build" ? "bg-ember-500 text-ink-950 font-medium" : "bg-ink-800"}`}
-                      onClick={() => switchMode("build")}
-                    >
-                      Build
-                    </button>
-                    <button
-                      class={`px-2.5 py-1.5 ${mode() === "plan" ? "bg-sky-400 text-ink-950 font-medium" : "bg-ink-800"}`}
-                      onClick={() => switchMode("plan")}
-                    >
-                      Plan
-                    </button>
-                  </div>
-                  <select
-                    class="bg-ink-800 border border-ink-700 rounded-lg text-xs px-2 py-1.5 max-w-[220px]"
-                    value={currentModelValue()}
-                    onChange={(e) => void pickModel(e.currentTarget.value)}
-                  >
-                    <Show when={modelOptions().length === 0}>
-                      <option value={currentModelValue()}>
-                        {props.settings()?.model || "no model configured"}
-                      </option>
-                    </Show>
-                    <For each={modelOptions()}>
-                      {(o) => <option value={o.value}>{o.label}</option>}
-                    </For>
-                  </select>
-                  <select
-                    class="bg-ink-800 border border-ink-700 rounded-lg text-xs px-2 py-1.5"
-                    value={effort()}
-                    onChange={(e) => setEffort(e.currentTarget.value as EffortSetting)}
-                    title="Reasoning effort"
-                  >
-                    <option value="auto">effort: auto</option>
-                    <option value="low">effort: low</option>
-                    <option value="medium">effort: medium</option>
-                    <option value="high">effort: high</option>
-                  </select>
-                  <button
-                    class="px-2 py-1.5 rounded-lg bg-ink-800 hover:bg-ink-700 text-xs"
-                    title="Attach an image"
-                    onClick={() => imageInputRef?.click()}
-                  >
-                    Image
-                  </button>
-                  <input
-                    ref={imageInputRef}
-                    type="file"
-                    accept="image/*"
-                    multiple
-                    class="hidden"
-                    onChange={(e) => onImagePicked(e.currentTarget.files)}
-                  />
-                  <div class="flex-1" />
-                  <Show when={context()}>
-                    <div class="flex items-center gap-1.5 text-[11px] text-ink-400" title="Context window usage">
-                      <div class="w-16 h-1.5 bg-ink-700 rounded-full overflow-hidden">
-                        <div
-                          class={`h-full ${context()!.percent > 85 ? "bg-rose-400" : context()!.percent > 60 ? "bg-gold-400" : "bg-mint-400"}`}
-                          style={{ width: `${Math.min(100, context()!.percent)}%` }}
-                        />
                       </div>
-                      {context()!.tokens.toLocaleString()} / {context()!.window.toLocaleString()}
                     </div>
-                  </Show>
-                  <Show
-                    when={running()}
-                    fallback={
-                      <button
-                        class="px-4 py-1.5 rounded-lg bg-ember-500 hover:bg-ember-600 text-ink-950 text-sm font-medium disabled:opacity-40"
-                        disabled={!draft().trim() && attachments().length === 0}
-                        onClick={() => void send()}
-                      >
-                        Send
-                      </button>
-                    }
-                  >
-                    <button
-                      class="px-3 py-1.5 rounded-lg bg-sky-400 text-ink-950 text-sm font-medium disabled:opacity-40"
-                      disabled={!draft().trim()}
-                      onClick={() => void send("steer")}
-                    >
-                      Steer
-                    </button>
-                    <button
-                      class="px-3 py-1.5 rounded-lg bg-ink-800 hover:bg-ink-700 text-sm disabled:opacity-40"
-                      disabled={!draft().trim()}
-                      onClick={() => void send("queue")}
-                    >
-                      Queue
-                    </button>
-                    <button
-                      class="px-3 py-1.5 rounded-lg bg-rose-400 text-ink-950 text-sm font-medium disabled:opacity-40"
-                      disabled={stopGuard()}
-                      title={stopGuard() ? "Just a moment…" : "Stop the run"}
-                      onClick={() => void stop()}
-                    >
-                      Stop
-                    </button>
-                  </Show>
-                </div>
+                  )}
+                </Show>
+
+                {composerCard("dock")}
               </div>
-              <Show when={error()}>
-                <div class="mt-2 text-xs text-rose-400">{error()}</div>
-              </Show>
             </div>
-          </div>
+          </Show>
         </div>
 
         {/* Review / Files / Activity panel */}
         <Show when={panelOpen()}>
-          <aside class="w-[380px] shrink-0 border-l border-ink-800 flex flex-col min-h-0 bg-ink-900/40">
-            <div class="flex items-center gap-1 px-3 py-2 border-b border-ink-800">
+          <aside class="w-[380px] shrink-0 border-l border-line-soft flex flex-col min-h-0">
+            <div class="flex items-center gap-1 px-3 py-2 border-b border-line-soft">
               {(["review", "files", "activity"] as const).map((t) => (
                 <button
-                  class={`px-3 py-1 rounded-md text-xs capitalize ${panelTab() === t ? "bg-ink-700" : "hover:bg-ink-800"}`}
+                  class={`px-3 py-1 rounded-md text-xs capitalize transition-colors ${panelTab() === t ? "bg-ink-800 text-ink-100" : "text-ink-400 hover:bg-ink-800/60"}`}
                   onClick={() => setPanelTab(t)}
                 >
                   {t}
@@ -1689,13 +2101,14 @@ export default function Workspace(props: {
               ))}
               <div class="flex-1" />
               <button
-                class="px-2 py-1 rounded-md text-xs hover:bg-ink-800"
+                class="p-1.5 rounded-md text-xs text-ink-400 hover:bg-ink-800 hover:text-ink-100 transition-colors"
+                title="Refresh panel"
                 onClick={() => {
                   void refreshReview();
                   void refreshFiles();
                 }}
               >
-                Refresh
+                <Icon name="refresh" size={13} />
               </button>
             </div>
 
@@ -1717,7 +2130,7 @@ export default function Workspace(props: {
                     <For each={gitStatus()?.entries ?? []}>
                       {(e) => (
                         <button
-                          class="flex items-center gap-2 text-left text-xs font-mono hover:bg-ink-800 rounded px-2 py-1"
+                          class="flex items-center gap-2 text-left text-xs font-mono hover:bg-ink-800 rounded-md px-2 py-1"
                           onClick={() => void openFile(e.path)}
                         >
                           <span class="text-gold-400 w-6 shrink-0">{e.status}</span>
@@ -1728,7 +2141,7 @@ export default function Workspace(props: {
                   </div>
                   <For each={diffSections()}>
                     {(sec) => (
-                      <details class="mb-2 border border-ink-800 rounded-lg overflow-hidden" open>
+                      <details class="mb-2 border border-line rounded-lg overflow-hidden" open>
                         <summary class="cursor-pointer bg-ink-850 px-2.5 py-1.5 text-xs font-mono truncate">
                           {sec.file}
                         </summary>
@@ -1760,15 +2173,15 @@ export default function Workspace(props: {
 
             <Show when={panelTab() === "files"}>
               <div class="flex-1 flex flex-col min-h-0">
-                <div class="p-2 border-b border-ink-800">
+                <div class="p-2 border-b border-line-soft">
                   <input
-                    class="w-full bg-ink-900 border border-ink-700 rounded-md px-2.5 py-1.5 text-xs outline-none focus:border-ember-500"
+                    class="w-full bg-ink-950/60 border border-line rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-line-strong placeholder:text-ink-600"
                     placeholder="Filter files…"
                     value={fileFilter()}
                     onInput={(e) => setFileFilter(e.currentTarget.value)}
                   />
                 </div>
-                <div class="h-44 overflow-y-auto p-1.5 border-b border-ink-800 shrink-0">
+                <div class="h-44 overflow-y-auto p-1.5 border-b border-line-soft shrink-0">
                   <For
                     each={allFiles()
                       .filter((f) => !fileFilter() || f.toLowerCase().includes(fileFilter().toLowerCase()))
@@ -1776,7 +2189,7 @@ export default function Workspace(props: {
                   >
                     {(f) => (
                       <button
-                        class="block w-full text-left font-mono text-[11px] px-2 py-1 rounded hover:bg-ink-800 truncate"
+                        class="block w-full text-left font-mono text-[11px] px-2 py-1 rounded-md hover:bg-ink-800 truncate"
                         onClick={() => void openFile(f)}
                       >
                         {f}
@@ -1806,14 +2219,14 @@ export default function Workspace(props: {
             </Show>
 
             <Show when={panelTab() === "activity"}>
-              <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-1.5">
+              <div class="flex-1 overflow-y-auto p-3 flex flex-col divide-y divide-line-soft">
                 <For each={audit()}>
                   {(a) => (
-                    <div class="text-[11px] bg-ink-900 border border-ink-800 rounded-lg px-2.5 py-1.5">
+                    <div class="text-[11px] py-2">
                       <span class={`w-1.5 h-1.5 rounded-full inline-block mr-1.5 ${a.ok ? "bg-mint-400" : "bg-rose-400"}`} />
                       <span class="font-mono text-ink-300">{a.tool || a.kind}</span>{" "}
-                      <span class="text-ink-400">{new Date(a.ts).toLocaleTimeString()}</span>
-                      <div class="text-ink-400 truncate">{a.summary}</div>
+                      <span class="text-ink-600">{new Date(a.ts).toLocaleTimeString()}</span>
+                      <div class="text-ink-400 truncate mt-0.5">{a.summary}</div>
                     </div>
                   )}
                 </For>
@@ -1833,49 +2246,54 @@ export default function Workspace(props: {
           onClick={() => setPaletteOpen(false)}
         >
           <div
-            class="w-[560px] max-w-[92vw] bg-ink-850 border border-ink-700 rounded-2xl shadow-2xl overflow-hidden"
+            class="fa-menu w-[560px] max-w-[92vw] !p-1.5"
             onClick={(e) => e.stopPropagation()}
           >
-            <input
-              ref={paletteInputRef}
-              class="w-full bg-transparent px-4 py-3 text-sm outline-none border-b border-ink-700"
-              placeholder="Type a session, command, or action…"
-              value={paletteQuery()}
-              onInput={(e) => setPaletteQuery(e.currentTarget.value)}
-              onKeyDown={(e) => {
-                if (e.key === "ArrowDown") {
-                  e.preventDefault();
-                  setPaletteIndex(Math.min(paletteIndex() + 1, paletteMatches().length - 1));
-                } else if (e.key === "ArrowUp") {
-                  e.preventDefault();
-                  setPaletteIndex(Math.max(paletteIndex() - 1, 0));
-                } else if (e.key === "Enter") {
-                  e.preventDefault();
-                  runPaletteEntry(paletteMatches()[paletteIndex()]);
-                } else if (e.key === "Escape") {
-                  setPaletteOpen(false);
-                }
-              }}
-            />
+            <div class="flex items-center gap-2.5 px-2.5 border-b border-line">
+              <span class="text-ink-600 flex">
+                <Icon name="search" size={15} />
+              </span>
+              <input
+                ref={paletteInputRef}
+                class="flex-1 bg-transparent py-3 text-sm outline-none placeholder:text-ink-600"
+                placeholder="Type a session, command, or action…"
+                value={paletteQuery()}
+                onInput={(e) => setPaletteQuery(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setPaletteIndex(Math.min(paletteIndex() + 1, paletteMatches().length - 1));
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setPaletteIndex(Math.max(paletteIndex() - 1, 0));
+                  } else if (e.key === "Enter") {
+                    e.preventDefault();
+                    runPaletteEntry(paletteMatches()[paletteIndex()]);
+                  } else if (e.key === "Escape") {
+                    setPaletteOpen(false);
+                  }
+                }}
+              />
+            </div>
             <div class="max-h-[46vh] overflow-y-auto py-1.5">
               <For each={paletteMatches()}>
                 {(entry, i) => (
                   <button
-                    class={`w-full flex items-center gap-3 text-left px-4 py-2 text-sm ${
-                      i() === paletteIndex() ? "bg-ink-700" : "hover:bg-ink-800"
+                    class={`w-full flex items-center gap-3 text-left px-3 py-2 text-sm rounded-md ${
+                      i() === paletteIndex() ? "bg-ink-800" : "hover:bg-ink-800/60"
                     }`}
                     onMouseEnter={() => setPaletteIndex(i())}
                     onClick={() => runPaletteEntry(entry)}
                   >
                     <span class="flex-1 truncate">{entry.title}</span>
                     <Show when={entry.hint}>
-                      <span class="text-xs text-ink-400 truncate max-w-[240px]">{entry.hint}</span>
+                      <span class="text-xs text-ink-600 truncate max-w-[240px]">{entry.hint}</span>
                     </Show>
                   </button>
                 )}
               </For>
               <Show when={paletteMatches().length === 0}>
-                <div class="px-4 py-3 text-sm text-ink-400">No matches.</div>
+                <div class="px-3 py-3 text-sm text-ink-400">No matches.</div>
               </Show>
             </div>
           </div>

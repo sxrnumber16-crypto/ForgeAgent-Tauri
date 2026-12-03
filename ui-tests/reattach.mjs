@@ -83,7 +83,7 @@ try {
   await page.goto(base, { waitUntil: "load" });
   await page.getByPlaceholder("/path/to/your/project").fill(wsDir);
   await page.getByRole("button", { name: "Open project" }).click();
-  const composer = page.getByPlaceholder(/Describe the task/);
+  const composer = page.getByPlaceholder(/Ask anything/);
   await composer.waitFor({ state: "visible", timeout: 15000 });
   check("workspace opens with a composer", true);
 

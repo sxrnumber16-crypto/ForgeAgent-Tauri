@@ -1,30 +1,104 @@
 @import "tailwindcss";
 
+/*
+ * ForgeAgent v1.2 design system.
+ *
+ * The palette, metrics and several component styles below are adapted
+ * from the OpenCode desktop app (MIT License, Copyright (c) 2025
+ * opencode) — its published design-token system (grey ramp, semantic
+ * v2 tokens, switch / settings-row / project-avatar styles) — and
+ * re-branded for ForgeAgent. See THIRD-PARTY-NOTICES.md.
+ *
+ * Token roles (dark):  ink-950 deep frame · ink-900 panel base ·
+ * ink-850 layer-01 cards · ink-800 layer-02 raised · ink-750 layer-03 ·
+ * ink-700 layer-04 · ink-600 faint text · ink-400 muted text ·
+ * ink-100 base text. `ember-*` is the accent scale (blue since v1.2).
+ */
+
 @theme {
-  --font-sans: "Inter", ui-sans-system, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace;
+  --font-sans: "Inter Variable", "Inter", ui-sans-system, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace;
 
-  --color-ink-950: #0c0d10;
-  --color-ink-900: #121317;
-  --color-ink-850: #17191f;
-  --color-ink-800: #1d2026;
-  --color-ink-750: #23262e;
-  --color-ink-700: #2b2f38;
-  --color-ink-600: #3a3f4b;
-  --color-ink-400: #9aa1af;
-  --color-ink-300: #c3c9d4;
-  --color-ink-200: #dde1e8;
-  --color-ink-100: #eef0f4;
+  --color-ink-950: #080808;
+  --color-ink-900: #161616;
+  --color-ink-850: #242424;
+  --color-ink-800: #2e2e2e;
+  --color-ink-750: #3a3a3a;
+  --color-ink-700: #5c5c5c;
+  --color-ink-600: #808080;
+  --color-ink-400: #aeaeae;
+  --color-ink-300: #dbdbdb;
+  --color-ink-200: #eeeeee;
+  --color-ink-100: #fafafa;
 
-  --color-ember-300: #ffb37a;
-  --color-ember-400: #ff9a4d;
-  --color-ember-500: #f97e1e;
-  --color-ember-600: #e06c0b;
+  /* Accent (blue scale; switchable in Settings → Appearance). */
+  --color-ember-300: #c3d4fd;
+  --color-ember-400: #a2bcff;
+  --color-ember-500: #3b5cf6;
+  --color-ember-600: #3250df;
 
-  --color-mint-400: #4ade80;
-  --color-rose-400: #fb7185;
-  --color-sky-400: #38bdf8;
-  --color-gold-400: #fbbf24;
+  --color-mint-400: #6bd586;
+  --color-rose-400: #f17471;
+  --color-sky-400: #a2bcff;
+  --color-gold-400: #f2cf76;
+  --color-plan-400: #f7a8d8;
+
+  /* Hairlines (alpha borders) + state tints. */
+  --color-line: rgb(255 255 255 / 0.1);
+  --color-line-soft: rgb(255 255 255 / 0.08);
+  --color-line-strong: rgb(255 255 255 / 0.2);
+  --color-danger-bg: #461516;
+  --color-warning-bg: #4b4025;
+  --color-success-bg: #14361d;
+  --color-info-bg: #021945;
+}
+
+:root {
+  --v2-grey-500: #aeaeae;
+  --v2-grey-600: #808080;
+  --v2-grey-700: #5c5c5c;
+  --v2-background-bg-layer-04: #5c5c5c;
+  --v2-background-bg-accent: #3b5cf6;
+  --v2-alpha-light-0: rgb(255 255 255 / 0);
+  --v2-alpha-light-10: rgb(255 255 255 / 0.1);
+  --v2-alpha-light-20: rgb(255 255 255 / 0.2);
+  --v2-alpha-dark-10: rgb(0 0 0 / 0.1);
+  --v2-alpha-dark-20: rgb(0 0 0 / 0.2);
+  --v2-elevation-switch-off:
+    inset 0 0 0 0.5px rgb(0 0 0 / 0.1), inset 0 0.5px 0.5px 0 rgb(0 0 0 / 0.08),
+    inset 0 1px 1px 0 rgb(0 0 0 / 0.08);
+  --v2-elevation-switch-on:
+    inset 0 0 0 0.5px rgb(0 0 0 / 0.2), inset 0 1px 1px 0 rgb(0 0 0 / 0.1),
+    inset 0 2px 2px 0 rgb(0 0 0 / 0.1);
+  --v2-elevation-elements: 0 0.5px 0.5px 0 rgb(0 0 0 / 0.4);
+  --v2-elevation-raised:
+    0 0 0 0.5px rgb(0 0 0 / 0.12), 0 1px 2px -1px rgb(0 0 0 / 0.08), 0 2px 4px 0 rgb(0 0 0 / 0.04);
+  --v2-elevation-overlay:
+    0 0 0 0.5px rgb(0 0 0 / 0.12), 0 8px 16px 0 rgb(0 0 0 / 0.08), 0 16px 32px 0 rgb(0 0 0 / 0.04);
+}
+
+html[data-theme="light"] {
+  --color-ink-950: #fafafa;
+  --color-ink-900: #ffffff;
+  --color-ink-850: #fafafa;
+  --color-ink-800: #f2f2f2;
+  --color-ink-750: #eeeeee;
+  --color-ink-700: #dbdbdb;
+  --color-ink-600: #808080;
+  --color-ink-400: #5c5c5c;
+  --color-ink-300: #3a3a3a;
+  --color-ink-200: #242424;
+  --color-ink-100: #161616;
+
+  --color-line: rgb(0 0 0 / 0.1);
+  --color-line-soft: rgb(0 0 0 / 0.08);
+  --color-line-strong: rgb(0 0 0 / 0.2);
+  --color-danger-bg: #fceceb;
+  --color-warning-bg: #fefaec;
+  --color-success-bg: #e7f9ea;
+  --color-info-bg: #f5f8ff;
+
+  --v2-background-bg-layer-04: #dbdbdb;
 }
 
 html,
@@ -33,33 +107,43 @@ body,
   height: 100%;
 }
 
-body {
-  @apply bg-ink-950 text-ink-100 font-sans antialiased;
+html {
+  color-scheme: dark;
+}
+html[data-theme="light"] {
+  color-scheme: light;
 }
 
-html[data-theme="light"] body {
-  @apply bg-ink-100 text-ink-900;
+body {
+  @apply bg-ink-950 text-ink-100 font-sans antialiased;
+  font-size: 14px;
 }
 
 /* Thin scrollbars that match the chrome. */
 * {
   scrollbar-width: thin;
-  scrollbar-color: var(--color-ink-600) transparent;
+  scrollbar-color: rgb(128 128 128 / 0.45) transparent;
 }
 *::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 *::-webkit-scrollbar-thumb {
-  background: var(--color-ink-600);
+  background: rgb(128 128 128 / 0.45);
   border-radius: 4px;
 }
 
 .diff-add {
-  background: rgba(74, 222, 128, 0.12);
+  background: rgba(107, 213, 134, 0.12);
 }
 .diff-del {
-  background: rgba(251, 113, 133, 0.12);
+  background: rgba(241, 116, 113, 0.12);
+}
+html[data-theme="light"] .diff-add {
+  background: rgba(25, 139, 67, 0.12);
+}
+html[data-theme="light"] .diff-del {
+  background: rgba(217, 46, 60, 0.1);
 }
 
 @keyframes pulse-dot {
@@ -75,7 +159,217 @@ html[data-theme="light"] body {
   animation: pulse-dot 1.2s ease-in-out infinite;
 }
 
-/* ---- Markdown body (assistant messages, v1.1) ---- */
+.shadow-raised {
+  box-shadow: var(--v2-elevation-raised);
+}
+.shadow-overlay {
+  box-shadow: var(--v2-elevation-overlay);
+}
+
+/* ---- Switch (adapted from OpenCode's switch, MIT) ------------------ */
+.fa-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  background: none;
+  border: none;
+  padding: 4px;
+}
+.fa-switch .fa-switch-control {
+  box-sizing: border-box;
+  display: inline-flex;
+  justify-content: flex-start;
+  align-items: center;
+  padding: 2px;
+  width: 24px;
+  height: 16px;
+  flex-shrink: 0;
+  border-radius: 4px;
+  background:
+    linear-gradient(180deg, var(--v2-alpha-light-0) 0%, var(--v2-alpha-light-20) 100%),
+    var(--v2-background-bg-layer-04);
+  box-shadow: var(--v2-elevation-switch-off);
+  transition:
+    background 90ms ease-out,
+    opacity 90ms ease-out;
+}
+.fa-switch .fa-switch-thumb {
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  transform: translateX(0);
+  border-radius: 2px;
+  border: 0.5px solid rgb(255 255 255 / 0.9);
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.9) 0%, rgb(255 255 255 / 0) 100%), #eeeeee;
+  box-shadow: var(--v2-elevation-elements);
+  transition:
+    transform 90ms ease-out,
+    width 90ms ease-out,
+    border-radius 90ms,
+    background 90ms;
+}
+.fa-switch:hover .fa-switch-thumb {
+  width: 13px;
+  border-radius: 3px;
+}
+.fa-switch[data-checked="true"] .fa-switch-control {
+  background:
+    linear-gradient(180deg, var(--v2-alpha-light-0) 0%, var(--v2-alpha-light-10) 100%),
+    var(--color-ember-500);
+  box-shadow: var(--v2-elevation-switch-on);
+}
+.fa-switch[data-checked="true"] .fa-switch-thumb {
+  transform: translateX(8px);
+  border-radius: 2px;
+}
+.fa-switch[data-checked="true"]:hover .fa-switch-thumb {
+  transform: translateX(7px);
+}
+.fa-switch:focus-visible {
+  outline: 2px solid var(--color-ember-400);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.fa-switch:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ---- Project avatar (adapted from OpenCode's project-avatar, MIT) -- */
+.fa-avatar {
+  position: relative;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 4px;
+  font-weight: 530;
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: 0.05px;
+  text-transform: uppercase;
+  color: #fff;
+  text-shadow: 0 0 4px rgb(0 0 0 / 0.2);
+  user-select: none;
+  background:
+    linear-gradient(180deg, rgb(255 255 255 / 0.16) 0%, rgb(255 255 255 / 0) 100%),
+    var(--avatar-bg, #5c5c5c);
+  box-shadow: inset 0 0 0 0.5px var(--avatar-border, #3a3a3a);
+}
+.fa-avatar[data-variant="orange"] { --avatar-bg: #723d22; --avatar-border: #ff8648; }
+.fa-avatar[data-variant="yellow"] { --avatar-bg: #68552b; --avatar-border: #e7af36; }
+.fa-avatar[data-variant="cyan"] { --avatar-bg: #005a6e; --avatar-border: #0096b8; }
+.fa-avatar[data-variant="green"] { --avatar-bg: #196130; --avatar-border: #49c970; }
+.fa-avatar[data-variant="red"] { --avatar-bg: #7a1f23; --avatar-border: #d92e3c; }
+.fa-avatar[data-variant="pink"] { --avatar-bg: #8c2d61; --avatar-border: #e4429e; }
+.fa-avatar[data-variant="blue"] { --avatar-bg: #263fa9; --avatar-border: #7698fd; }
+.fa-avatar[data-variant="purple"] { --avatar-bg: #361f83; --avatar-border: #7152f4; }
+.fa-avatar[data-variant="gray"] { --avatar-bg: #5c5c5c; --avatar-border: #aeaeae; }
+html[data-theme="light"] .fa-avatar[data-variant="orange"] { --avatar-bg: #ee7330; --avatar-border: #d16427; }
+html[data-theme="light"] .fa-avatar[data-variant="yellow"] { --avatar-bg: #e7af36; --avatar-border: #cb9f34; }
+html[data-theme="light"] .fa-avatar[data-variant="cyan"] { --avatar-bg: #0096b8; --avatar-border: #007d9b; }
+html[data-theme="light"] .fa-avatar[data-variant="green"] { --avatar-bg: #2eaf5a; --avatar-border: #198b43; }
+html[data-theme="light"] .fa-avatar[data-variant="red"] { --avatar-bg: #d92e3c; --avatar-border: #b82d35; }
+html[data-theme="light"] .fa-avatar[data-variant="pink"] { --avatar-bg: #e4429e; --avatar-border: #c83d8b; }
+html[data-theme="light"] .fa-avatar[data-variant="blue"] { --avatar-bg: #3250df; --avatar-border: #2c47c8; }
+html[data-theme="light"] .fa-avatar[data-variant="purple"] { --avatar-bg: #623be2; --avatar-border: #5230c2; }
+html[data-theme="light"] .fa-avatar[data-variant="gray"] { --avatar-bg: #5c5c5c; --avatar-border: #3a3a3a; }
+
+/* ---- Settings list + rows (adapted from OpenCode's settings, MIT) -- */
+.settings-list {
+  border-radius: 8px;
+  background-color: var(--color-ink-850);
+  padding-inline: 20px;
+  box-shadow: inset 0 0 0 0.5px var(--color-line-soft);
+}
+.settings-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 16px;
+  padding-block: 16px;
+  border-bottom: 0.5px solid var(--color-line);
+}
+.settings-row:last-child {
+  border-bottom: none;
+}
+.settings-row[data-align="start"] {
+  align-items: flex-start;
+}
+.settings-row-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+}
+.settings-row-title {
+  font-size: 13px;
+  font-weight: 530;
+  line-height: 16px;
+  letter-spacing: -0.04px;
+  color: var(--color-ink-100);
+}
+.settings-row-desc {
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+  color: var(--color-ink-400);
+}
+.settings-row-control {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+
+/* ---- Popover menu surface (metrics from OpenCode's menu-v2) -------- */
+.fa-menu {
+  border-radius: 12px;
+  background: var(--color-ink-850);
+  box-shadow: var(--v2-elevation-overlay), inset 0 0 0 0.5px var(--color-line-soft);
+  padding: 6px;
+}
+.fa-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 16px;
+  color: var(--color-ink-100);
+  text-align: left;
+}
+.fa-menu-item:hover:not(:disabled),
+.fa-menu-item[data-active="true"] {
+  background: rgb(128 128 128 / 0.14);
+}
+.fa-menu-item:disabled {
+  opacity: 0.45;
+}
+
+/* ---- ForgeAgent watermark (empty session, our own rendering) ------- */
+.fa-wordmark {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  letter-spacing: -0.06em;
+  color: var(--color-ink-800);
+  user-select: none;
+  white-space: nowrap;
+  text-shadow:
+    3px 3px 0 rgb(0 0 0 / 0.18);
+}
+html[data-theme="light"] .fa-wordmark {
+  color: var(--color-ink-800);
+  text-shadow: 3px 3px 0 rgb(0 0 0 / 0.05);
+}
+
+/* ---- Markdown body (assistant messages) ---------------------------- */
 .md-body {
   word-break: break-word;
 }
@@ -125,7 +419,7 @@ html[data-theme="light"] body {
   text-underline-offset: 2px;
 }
 .md-body blockquote {
-  border-left: 3px solid var(--color-ink-600);
+  border-left: 3px solid var(--color-ink-700);
   padding-left: 0.8em;
   margin: 0.6em 0;
   color: var(--color-ink-300);
@@ -138,8 +432,8 @@ html[data-theme="light"] body {
   padding: 0.1em 0.35em;
 }
 .md-body .md-pre {
-  background: var(--color-ink-900);
-  border: 1px solid var(--color-ink-800);
+  background: var(--color-ink-950);
+  border: 1px solid var(--color-line);
   border-radius: 8px;
   padding: 10px 12px;
   margin: 0.6em 0;
@@ -158,23 +452,23 @@ html[data-theme="light"] body {
 }
 .md-body th,
 .md-body td {
-  border: 1px solid var(--color-ink-700);
+  border: 1px solid var(--color-line-strong);
   padding: 4px 8px;
   text-align: left;
 }
 .md-body hr {
   border: none;
-  border-top: 1px solid var(--color-ink-700);
+  border-top: 1px solid var(--color-line-strong);
   margin: 0.9em 0;
 }
 
-/* highlight.js token colours (dark, tuned to the ink/ember palette). */
+/* highlight.js token colours (dark; keywords in the accent blue). */
 .hljs-keyword,
 .hljs-selector-tag,
 .hljs-built_in,
 .hljs-name,
 .hljs-tag {
-  color: #ff9a4d;
+  color: #c3d4fd;
 }
 .hljs-string,
 .hljs-title.class_,
@@ -185,11 +479,11 @@ html[data-theme="light"] body {
 }
 .hljs-number,
 .hljs-literal {
-  color: #fbbf24;
+  color: #f2cf76;
 }
 .hljs-comment,
 .hljs-quote {
-  color: #8a919e;
+  color: #808080;
   font-style: italic;
 }
 .hljs-title,
@@ -201,7 +495,7 @@ html[data-theme="light"] body {
 .hljs-template-variable,
 .hljs-type,
 .hljs-params {
-  color: #dde1e8;
+  color: #dbdbdb;
 }
 .hljs-meta,
 .hljs-selector-id,
@@ -213,4 +507,22 @@ html[data-theme="light"] body {
 }
 .hljs-strong {
   font-weight: 700;
+}
+html[data-theme="light"] .hljs-keyword,
+html[data-theme="light"] .hljs-selector-tag,
+html[data-theme="light"] .hljs-built_in,
+html[data-theme="light"] .hljs-name,
+html[data-theme="light"] .hljs-tag {
+  color: #3250df;
+}
+html[data-theme="light"] .hljs-title,
+html[data-theme="light"] .hljs-title.function_,
+html[data-theme="light"] .hljs-section {
+  color: #0369a1;
+}
+html[data-theme="light"] .hljs-variable,
+html[data-theme="light"] .hljs-template-variable,
+html[data-theme="light"] .hljs-type,
+html[data-theme="light"] .hljs-params {
+  color: #3a3a3a;
 }
