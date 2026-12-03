@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.2.1] — 2026-12-04
+
+The folder-picker fix: opening a project no longer means typing a
+path. The owner flagged that the reference app selects a project
+folder natively while ForgeAgent showed a text field
+("/path/to/your/project") — that hassle is gone in the desktop app.
+
+### Desktop shell
+
+- **Native folder picker**: the official Tauri dialog plugin
+  (`tauri-plugin-dialog` v2, matching the shell's Tauri 2) is
+  registered in the shell, and the default capability grants
+  `dialog:allow-open`. Because the UI is served by the sidecar from
+  a random `http://127.0.0.1` port, the capability also carries a
+  loopback-only `remote.urls` grant — without it Tauri would deny
+  the remote-origin webview access to the plugin.
+- **Home**: inside the shell, the "Add project" buttons and the
+  "Open a project folder" block open the native single-directory
+  picker ("Select folder…") and open the chosen folder directly;
+  cancelling changes nothing. Detection uses `@tauri-apps/api`'s
+  `isTauri()`, and the plugin JS is loaded lazily.
+- **Browser fallback unchanged**: outside Tauri (dev mode, the
+  Playwright harnesses) the manual path input + "Open project"
+  button remain exactly as before.
+
 ## [1.2.0] — 2026-12-03
 
 The UI-fidelity release: the SolidJS interface is rebuilt to the

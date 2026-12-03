@@ -15,6 +15,7 @@ import type {
 import Workspace from "./Workspace";
 import Settings from "./Settings";
 import { applyClientPrefs, Avatar, getPref, Icon, PREF_KEYS } from "./ui";
+import { isTauri, pickDirectory } from "./tauri";
 
 export type View = "home" | "workspace" | "settings";
 
@@ -74,6 +75,20 @@ function Home(props: {
     }
   };
 
+  // v1.2.1: inside the Tauri shell, choosing a project folder uses
+  // the native directory picker (no typing paths, like the reference
+  // app). In a plain browser the manual path input below stays the
+  // flow. Cancelling the picker changes nothing.
+  const inTauri = isTauri();
+  const browse = async () => {
+    const picked = await pickDirectory("Open a project folder");
+    if (picked) await open(picked);
+  };
+  const addProject = () => {
+    if (inTauri) void browse();
+    else pathInputRef?.focus();
+  };
+
   const selectedProject = () => recents().find((r) => r.root === selected()) ?? null;
 
   const visibleSessions = () => {
@@ -88,7 +103,7 @@ function Home(props: {
   const newSession = () => {
     const target = selected() ?? recents()[0]?.root;
     if (!target) {
-      pathInputRef?.focus();
+      addProject();
       return;
     }
     void open(target);
@@ -111,7 +126,7 @@ function Home(props: {
         <button
           class="p-1.5 rounded-md text-ink-400 hover:bg-ink-800 hover:text-ink-100"
           title="Open a project folder"
-          onClick={() => pathInputRef?.focus()}
+          onClick={addProject}
         >
           <Icon name="plus" size={17} />
         </button>
@@ -136,7 +151,7 @@ function Home(props: {
               <button
                 class="p-1 rounded-md text-ink-400 hover:bg-ink-800 hover:text-ink-100"
                 title="Add project"
-                onClick={() => pathInputRef?.focus()}
+                onClick={addProject}
               >
                 <Icon name="plus" size={15} />
               </button>
@@ -164,23 +179,38 @@ function Home(props: {
 
             <div class="mt-7 px-2">
               <div class="text-xs text-ink-400 mb-2">Open a project folder</div>
-              <input
-                ref={pathInputRef}
-                class="w-full bg-ink-950 border border-line rounded-lg px-3 h-9 font-mono text-[13px] outline-none focus:border-ember-400 placeholder:text-ink-600"
-                placeholder="/path/to/your/project"
-                value={path()}
-                onInput={(e) => setPath(e.currentTarget.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void open(path());
-                }}
-              />
-              <button
-                class="mt-2 w-full h-9 rounded-lg bg-ember-500 hover:bg-ember-600 text-white font-medium text-[13px] disabled:opacity-50 transition-colors"
-                disabled={busy() || !path().trim()}
-                onClick={() => void open(path())}
+              <Show
+                when={inTauri}
+                fallback={
+                  <>
+                    <input
+                      ref={pathInputRef}
+                      class="w-full bg-ink-950 border border-line rounded-lg px-3 h-9 font-mono text-[13px] outline-none focus:border-ember-400 placeholder:text-ink-600"
+                      placeholder="/path/to/your/project"
+                      value={path()}
+                      onInput={(e) => setPath(e.currentTarget.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void open(path());
+                      }}
+                    />
+                    <button
+                      class="mt-2 w-full h-9 rounded-lg bg-ember-500 hover:bg-ember-600 text-white font-medium text-[13px] disabled:opacity-50 transition-colors"
+                      disabled={busy() || !path().trim()}
+                      onClick={() => void open(path())}
+                    >
+                      Open project
+                    </button>
+                  </>
+                }
               >
-                Open project
-              </button>
+                <button
+                  class="w-full h-9 rounded-lg bg-ember-500 hover:bg-ember-600 text-white font-medium text-[13px] disabled:opacity-50 transition-colors"
+                  disabled={busy()}
+                  onClick={() => void browse()}
+                >
+                  Select folder…
+                </button>
+              </Show>
               <Show when={error()}>
                 <div class="mt-3 text-[13px] text-rose-400 bg-danger-bg border border-rose-400/30 rounded-lg px-3 py-2">
                   {error()}
