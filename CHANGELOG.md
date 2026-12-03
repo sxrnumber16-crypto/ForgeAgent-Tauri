@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.0.1] — 2026-12-03
+
+Windows CI fixes (the 1.0.0 tag's windows-latest jobs failed 58/61
+tests; Ubuntu and the Tauri cargo-check job were green). Test-suite
+only — no product behaviour changed:
+
+- **approval-policy test**: the "paths outside the root" expectation
+  was POSIX-specific. On Windows a rooted but driveless reference
+  (`/etc/hostname`) resolves against the current drive
+  (`D:\etc\hostname`) — still outside the workspace, so still flagged.
+  The test now expects the platform-resolved path (computed the same
+  way the implementation resolves it) and also asserts an absolute
+  in-workspace path is NOT flagged.
+- **Temp-workspace cleanup (tests/helpers)**: on Windows a just-closed
+  bun:sqlite handle is released asynchronously, so removing the temp
+  dir immediately after `close()` could fail with EBUSY (server and
+  store persistence tests). Cleanup now retries the removal briefly;
+  a still-locked temp dir is tolerated on Windows only (the CI runner
+  discards the temp area), while POSIX still throws.
+
 ## [1.0.0] — 2026-12-03
 
 First release of the ground-up rebuild on the OpenCode stack. Feature

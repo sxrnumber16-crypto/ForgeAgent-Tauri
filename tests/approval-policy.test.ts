@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { join, resolve } from "node:path";
 import {
   commandApprovalPolicy,
   editApprovalPolicy,
@@ -58,9 +59,22 @@ describe("smart approval policy — commands", () => {
   test("outsideReferencedPaths only flags paths outside the root", async () => {
     const ws = await makeTempWorkspace({ "a.txt": "x" });
     try {
-      const refs = referencedPaths(["a.txt", "/etc/hostname", "--flag", "https://x.dev/a"]);
+      const refs = referencedPaths([
+        "a.txt",
+        "/etc/hostname",
+        join(ws.root, "a.txt"),
+        "--flag",
+        "https://x.dev/a",
+      ]);
       const outside = outsideReferencedPaths(refs, ws.root, ws.root);
-      expect(outside).toEqual(["/etc/hostname"]);
+      // The expected value is the platform-resolved form of the outside
+      // reference, exactly as outsideReferencedPaths computes it: on
+      // POSIX "/etc/hostname" stays "/etc/hostname"; on Windows a rooted
+      // but driveless path resolves against the current drive
+      // ("D:\etc\hostname") — still outside the workspace, so it must be
+      // flagged, just under its resolved name. The absolute in-workspace
+      // path above must NOT be flagged.
+      expect(outside).toEqual([resolve("/etc/hostname")]);
     } finally {
       await ws.cleanup();
     }

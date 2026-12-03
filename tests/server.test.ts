@@ -36,7 +36,7 @@ describe("HTTP server (Hono) end-to-end", () => {
     try {
       const health = await (await fetch(`${server.url}/api/health`)).json() as { ok: boolean; version: string };
       expect(health.ok).toBe(true);
-      expect(health.version).toBe("1.0.0");
+      expect(health.version).toBe("1.0.1");
 
       // RPC without the token is refused.
       const noTok = await rpc(server.url, "app:info");

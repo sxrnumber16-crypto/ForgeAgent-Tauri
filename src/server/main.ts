@@ -22,9 +22,9 @@ function readVersion(): string {
     const pkg = JSON.parse(
       readFileSync(join(import.meta.dir, "..", "..", "package.json"), "utf8"),
     ) as { version?: string };
-    return pkg.version ?? "1.0.0";
+    return pkg.version ?? "1.0.1";
   } catch {
-    return "1.0.0";
+    return "1.0.1";
   }
 }
 
