@@ -55,6 +55,7 @@ import {
   type AppInfo,
   type CheckpointData,
   type CompactData,
+  type DeleteSessionData,
   DEFAULT_CONTEXT_WINDOW,
   type EffortSetting,
   type ExportData,
@@ -455,6 +456,13 @@ function readProfileKeys(store: ForgeStore): Map<string, string> {
   return out;
 }
 
+/** The Plan→Build handover question and its two answers. Only the
+ * exact approve option flips the mode — a typed answer, the decline
+ * option, Skip, and cancellation all leave the session in Plan mode. */
+const HANDOVER_QUESTION = "The plan is ready. Switch to Build mode and execute it?";
+const HANDOVER_APPROVE = "Switch to Build & execute plan";
+const HANDOVER_DECLINE = "Stay in Plan mode";
+
 /**
  * All desktop IPC handler logic, with Electron kept out: the main process
  * (main.ts) only owns the window, the folder dialog, and envelope
@@ -552,6 +560,17 @@ export class ForgeService {
     attachments?: RunAttachment[];
     mode?: AgentMode;
   }> = [];
+
+  /**
+   * Plan→Build handover (the OpenCode mode contract): when a Plan-mode
+   * run finishes with a plan, the service asks — through the question
+   * broker, so the question is persisted and survives view switches —
+   * whether to switch to Build and execute it. This holds the pending
+   * question's id + session so a stale question (mode switched by
+   * hand, session changed) can be recognised and cancelled instead of
+   * firing spuriously.
+   */
+  private planHandover: { questionId: string; sessionId: string } | null = null;
 
   constructor(deps: ForgeServiceDeps) {
     this.store = deps.store;
@@ -855,6 +874,7 @@ export class ForgeService {
     await this.mcpManager.closeAll();
     const workspace = await Workspace.open(path);
     this.workspace = workspace;
+    this.cancelPlanHandover();
     this.proposals = new ProposalStore();
     this.plan = new PlanStore();
     this.history = [];
@@ -892,6 +912,9 @@ export class ForgeService {
     if (mode !== "plan" && mode !== "build") {
       throw new ForgeError("INVALID_INPUT", 'mode must be "plan" or "build".');
     }
+    // A manual switch is the user deciding the mode question
+    // themselves: any pending Plan→Build handover offer goes stale.
+    this.cancelPlanHandover();
     this.mode = mode;
     this.persistMode();
     return { mode: this.mode };
@@ -1191,6 +1214,7 @@ export class ForgeService {
         "A run is in progress. Stop it or wait for it to finish before starting a new session.",
       );
     }
+    this.cancelPlanHandover();
     this.proposals = new ProposalStore();
     this.plan = new PlanStore();
     this.history = [];
@@ -1198,6 +1222,56 @@ export class ForgeService {
     this.sessionId = this.store.createSession(workspace.root, "desktop");
     this.mode = this.readMode(this.sessionId);
     return { sessionId: this.sessionId };
+  }
+
+  /**
+   * Permanently deletes a session record (the session "…" menu's
+   * Delete action; the renderer confirms first, warning that an
+   * active run will be stopped). Deleting a NON-live session touches
+   * nothing else. Deleting the LIVE session stops its run first
+   * (abort + brokers settled + queued follow-ups dropped + any
+   * pending handover offer cancelled), deletes the record, and opens
+   * a fresh empty session in its place — the same live-session
+   * invariant opening a workspace maintains; the caller navigates
+   * (another tab, or Home) as it chooses. The deletion is audited.
+   */
+  deleteSession(raw: unknown): DeleteSessionData {
+    const rec = asRecord(raw, "sessions:delete payload");
+    const id = assertString(rec["id"], "id", 200);
+    if (!this.store.getSession(id)) {
+      throw new ForgeError("NOT_FOUND", `No stored session with id ${id}.`);
+    }
+    const wasLive = id === this.sessionId;
+    let stoppedRun = false;
+    if (wasLive) {
+      if (this.activeRun) {
+        this.activeRun.controller.abort();
+        this.broker.denyAll();
+        this.questionBroker.cancelAll();
+        this.activeRun = null;
+        stoppedRun = true;
+      }
+      this.cancelPlanHandover();
+      this.followUpQueue = [];
+    }
+    this.store.deleteSession(id);
+    this.store.recordAudit({
+      sessionId: id,
+      kind: "session",
+      summary: `Session deleted permanently${stoppedRun ? " (its active run was stopped first)" : ""}.`,
+      ok: true,
+    });
+    if (wasLive) {
+      this.proposals = new ProposalStore();
+      this.plan = new PlanStore();
+      this.history = [];
+      this.diagnosticsState = null;
+      this.sessionId = this.workspace
+        ? this.store.createSession(this.workspace.root, "desktop")
+        : null;
+      if (this.sessionId) this.mode = this.readMode(this.sessionId);
+    }
+    return { deleted: true, wasLive, stoppedRun, sessionId: this.sessionId };
   }
 
   // ---- agent runs -----------------------------------------------------
@@ -1252,6 +1326,8 @@ export class ForgeService {
       if (rec["mode"] !== "plan" && rec["mode"] !== "build") {
         throw new ForgeError("INVALID_INPUT", 'mode must be "plan" or "build".');
       }
+      // An explicit Build start supersedes a pending handover offer.
+      if (rec["mode"] === "build") this.cancelPlanHandover();
       this.mode = rec["mode"];
       this.persistMode();
     }
@@ -1341,6 +1417,14 @@ export class ForgeService {
 
   private async executeRun(runId: string, task: string, signal: AbortSignal): Promise<void> {
     let result: AgentResult;
+    /** The mode this run executed in, kept for the end-of-run
+     * Plan→Build handover decision (this.mode may move on meanwhile). */
+    let completedRunMode: AgentMode | undefined;
+    /** The session this run belongs to: if the live session changes
+     * mid-run (resume, delete, workspace switch — all of which abort
+     * the run first), the finishing run must not write its transcript
+     * into the successor session. */
+    const runSessionId = this.sessionId;
     try {
       const runState = this.activeRun?.runId === runId ? this.activeRun : undefined;
       // Per-turn auto-checkpoint (v1.6): before a Build-mode user-prompt
@@ -1351,6 +1435,7 @@ export class ForgeService {
       // A failed snapshot never blocks the run: it is audited and shown
       // in Activity, and Undo simply stays unavailable for that turn.
       const runMode = runState?.mode ?? this.mode;
+      completedRunMode = runMode;
       if (runMode === "build" && this.workspace && this.sessionId) {
         const turnKey = `session.autoTurn.${this.sessionId}`;
         const turn = (Number(this.store.getSetting(turnKey)) || 0) + 1;
@@ -1410,35 +1495,37 @@ export class ForgeService {
         // every step boundary WHILE the run is in flight, stamped with
         // the event seq it is current through — not only at run end.
         onStep: (msgs) => {
+          if (this.sessionId !== runSessionId || !runSessionId) return;
           this.history = msgs.filter((m) => m.role !== "system");
-          if (this.sessionId) {
-            try {
-              this.store.saveSessionMessages(
-                this.sessionId,
-                msgs,
-                this.store.latestSessionEventSeq(this.sessionId),
-              );
-            } catch {
-              // Persistence trouble must never kill a live run; the
-              // end-of-run save below is the backstop.
-            }
+          try {
+            this.store.saveSessionMessages(
+              runSessionId,
+              msgs,
+              this.store.latestSessionEventSeq(runSessionId),
+            );
+          } catch {
+            // Persistence trouble must never kill a live run; the
+            // end-of-run save below is the backstop.
           }
         },
       });
       // Keep the session history (minus the system prompt) for the next
-      // run's context + compaction.
-      this.history = result.messages.filter((m) => m.role !== "system");
-      this.lastContext = result.context;
-      // Persist the conversation (v1.4) so the session can be resumed
-      // after an app restart, and keep the latest diagnostics outcome.
-      if (this.sessionId && result.messages.length > 0) {
-        this.store.saveSessionMessages(
-          this.sessionId,
-          result.messages,
-          this.store.latestSessionEventSeq(this.sessionId),
-        );
+      // run's context + compaction — only when this run's session is
+      // still the live one (see runSessionId above).
+      if (runSessionId && this.sessionId === runSessionId) {
+        this.history = result.messages.filter((m) => m.role !== "system");
+        // Persist the conversation (v1.4) so the session can be resumed
+        // after an app restart, and keep the latest diagnostics outcome.
+        if (result.messages.length > 0) {
+          this.store.saveSessionMessages(
+            runSessionId,
+            result.messages,
+            this.store.latestSessionEventSeq(runSessionId),
+          );
+        }
+        if (result.diagnostics) this.diagnosticsState = result.diagnostics;
       }
-      if (result.diagnostics) this.diagnosticsState = result.diagnostics;
+      this.lastContext = result.context;
     } catch (err) {
       const fe = toForgeError(err);
       const window = this.effectiveContextWindow();
@@ -1495,6 +1582,125 @@ export class ForgeService {
           ok: false,
         });
       }
+    }
+    // Plan→Build handover: a Plan-mode run that finished with a plan
+    // offers the switch (through the question broker — see below).
+    if (completedRunMode) this.maybeOfferPlanHandover(result, completedRunMode, runSessionId);
+  }
+
+  /**
+   * Offers the Plan→Build switch after a Plan-mode run (the OpenCode
+   * mode contract). Fires ONLY when every condition holds: the run
+   * executed in Plan mode and finished normally, a plan actually
+   * exists, the session is still in Plan mode (the user has not
+   * switched by hand since), and no handover question is already
+   * pending. The question goes through the question broker, so it is
+   * persisted in the event log, re-delivered on re-attach, and listed
+   * by agent:status — exactly like an ask_user question.
+   */
+  private maybeOfferPlanHandover(
+    result: AgentResult,
+    runMode: AgentMode,
+    runSessionId: string | null,
+  ): void {
+    if (runMode !== "plan") return;
+    if (result.stopReason !== "final") return;
+    if (!this.sessionId || this.sessionId !== runSessionId || this.mode !== "plan") return;
+    if (this.planHandover) return;
+    const items = this.plan.list();
+    if (items.length === 0) return;
+    const { questionId, answer } = this.questionBroker.ask({
+      question: HANDOVER_QUESTION,
+      options: [HANDOVER_APPROVE, HANDOVER_DECLINE],
+      allowFreeText: false,
+    });
+    this.planHandover = { questionId, sessionId: this.sessionId };
+    this.store.recordAudit({
+      sessionId: this.sessionId,
+      kind: "session",
+      summary: `Plan-mode run finished with a ${items.length}-item plan; asked whether to switch to Build mode and execute it.`,
+      ok: true,
+    });
+    void answer.then((a) => this.resolvePlanHandover(questionId, a));
+  }
+
+  /**
+   * Settles a handover question. Only the exact approve option acts:
+   * the session flips to Build (persisted; the composer follows via
+   * agent:status and the build run's done push) and a new run starts
+   * automatically, seeded with the approved plan — the plan items stay
+   * in the session's plan store, so the panel keeps showing the same
+   * checklist and the build run ticks it off. Any other answer (the
+   * decline option, Skip/cancel, free text) leaves everything in Plan
+   * mode and executes nothing.
+   */
+  private resolvePlanHandover(questionId: string, answer: string | null): void {
+    const pending = this.planHandover;
+    if (!pending || pending.questionId !== questionId) return; // stale / already settled
+    this.planHandover = null;
+    if (pending.sessionId !== this.sessionId) return;
+    if (answer !== HANDOVER_APPROVE) {
+      this.store.recordAudit({
+        sessionId: pending.sessionId,
+        kind: "session",
+        summary: "Plan handover declined; staying in Plan mode. Nothing was executed.",
+        ok: true,
+      });
+      return;
+    }
+    const items = this.plan.list();
+    if (items.length === 0) return;
+    this.mode = "build";
+    this.persistMode();
+    this.store.recordAudit({
+      sessionId: pending.sessionId,
+      kind: "session",
+      summary: "Plan approved: switched to Build mode and started executing the plan.",
+      ok: true,
+    });
+    const task =
+      `Execute the plan we just made in Plan mode — it was approved. Work through its ` +
+      `items in order: the plan panel already shows them, so keep exactly one item ` +
+      `in_progress and mark each item done with update_plan as you finish it. Do not ` +
+      `re-plan from scratch; adjust the plan only if reality forces it, and say so. ` +
+      `If a step turns out to be impossible, do NOT mark it done — report it honestly ` +
+      `in your final summary.\n\nThe plan:\n` +
+      items.map((it, i) => `${i + 1}. ${it.text}`).join("\n");
+    try {
+      if (this.activeRun) {
+        // A run started while the question was up: line the execution
+        // up behind it instead of refusing.
+        this.followUpQueue.push({ task, mode: "build" });
+      } else {
+        this.runAgent({ task, mode: "build" });
+      }
+    } catch (err) {
+      const fe = toForgeError(err);
+      this.store.recordAudit({
+        sessionId: pending.sessionId,
+        kind: "session",
+        summary: `Plan handover could not start the Build run (${fe.code}): ${fe.message}`,
+        ok: false,
+      });
+    }
+  }
+
+  /**
+   * Drops a pending handover question without acting on it: the user
+   * took the mode decision into their own hands (manual switch) or
+   * the session it belonged to went away. The broker question is
+   * cancelled and a resolved push is logged, so any attached client
+   * clears the card — the flow never fires spuriously afterwards.
+   */
+  private cancelPlanHandover(): void {
+    const pending = this.planHandover;
+    if (!pending) return;
+    this.planHandover = null;
+    if (this.questionBroker.respond(pending.questionId, null)) {
+      this.emitSessionPush(IPC.questionResolved, {
+        questionId: pending.questionId,
+        answered: false,
+      });
     }
   }
 
@@ -2283,9 +2489,10 @@ export class ForgeService {
     if (this.activeRun) {
       this.activeRun.controller.abort();
       this.broker.denyAll();
-      this.questionBroker.cancelAll();
       this.activeRun = null;
     }
+    this.cancelPlanHandover();
+    this.questionBroker.cancelAll();
     await this.mcpManager.closeAll();
     const workspace = await Workspace.open(session.workspaceRoot);
     this.workspace = workspace;

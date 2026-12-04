@@ -2,6 +2,13 @@ import { ForgeError, toForgeError } from "../shared/errors.js";
 import { LIMITS } from "../shared/limits.js";
 import { isPlanModeAllowed } from "../policy/policy.js";
 import type { ChatMessage, ModelProvider, ReasoningEffort } from "../providers/types.js";
+import {
+  DEFAULT_PROVIDER_RETRY,
+  isRetryableProviderError,
+  retryDelayMs,
+  sleepForRetry,
+  type ProviderRetryPolicy,
+} from "../providers/retry.js";
 import { listSkills } from "../skills/skills.js";
 import { runProjectDiagnostics } from "./run-diagnostics.js";
 import {
@@ -44,9 +51,24 @@ export interface ChecksSummary {
 }
 
 export interface AgentEvent {
-  type: "tool_call" | "tool_result" | "final" | "provider_error" | "text_delta" | "steering";
+  type:
+    | "tool_call"
+    | "tool_result"
+    | "final"
+    | "provider_error"
+    | "text_delta"
+    | "steering"
+    | "step_retry";
   name?: string;
   ok?: boolean;
+  /**
+   * Text payload: the delta chunk ("text_delta"), the full reply
+   * ("final"), the injected text ("steering"), the error text
+   * ("provider_error"), or the user-facing notice ("step_retry": a
+   * mid-stream failure is being recovered by re-issuing the step; the
+   * partial text streamed before it was never persisted and clients
+   * should discard the in-progress bubble it belonged to).
+   */
   message?: string;
   /**
    * Bounded JSON of the tool-call arguments (for "tool_call") or of the
@@ -142,10 +164,11 @@ const SYSTEM_PROMPT_BASE = [
  */
 const PLAN_MODE_PROMPT = [
   "You are in PLAN MODE: this run is read-only. You may inspect the project (list/read/search files, the project manifest, git status/diff, project_diagnostics) and use the web tools, but edit, command, checkpoint and task tools are refused by the tool layer — do not attempt them.",
-  "Your job is to understand the task and finish with a written plan: a concrete, ordered list of steps (files to change, what changes in each, checks to run) that a Build-mode run can execute directly. Keep the plan as your final message.",
+  "Your job is to understand the task and finish with a written plan: a concrete, ordered list of steps (files to change, what changes in each, checks to run) that a Build-mode run can execute directly. Record that plan with update_plan before you finish — the visible checklist is what the user reviews — and keep the plan as your final message. When you finish, the user is asked whether to switch to Build mode and execute the plan; you do not need to ask that yourself.",
 ].join("\n");
 
 const BUILD_MODE_PROMPT = [
+  "Work from the visible checklist: for any task with more than one step, call update_plan FIRST to lay out the steps, then complete them one by one — keep exactly one item in_progress and mark each item done the moment it is finished, so the plan panel ticks over live. A one-step task needs no plan. Never mark an item done that is not actually done; if a step is abandoned or proves impossible, leave it not-done and say so plainly in your final summary rather than letting the checklist claim success.",
   "After every applied edit, ForgeAgent automatically runs the project's diagnostics check (project_diagnostics) once and reports the result to you; treat its errors as your next fix, like a failing check.",
   "web_fetch and web_search are available for documentation and reference lookups; they are network-category tools and ask the user for approval before each use.",
   "For a self-contained sub-task, you can delegate with the task tool: a subagent (child run, same workspace and policy) does it and returns a summary. Subagents cannot delegate further.",
@@ -237,9 +260,26 @@ export class Agent {
        * to the last completed step, never an empty conversation.
        */
       onStep?: (messages: ChatMessage[]) => void;
+      /**
+       * Mid-stream step-recovery policy overrides: when a provider
+       * stream drops AFTER partial text was emitted, the step is
+       * re-issued (the failed attempt left no trace in the message
+       * list) up to `maxRetries` times — 2 by default — with the
+       * standard provider backoff. Hosts normally omit this; tests
+       * inject zero delays.
+       */
+      stepRetryPolicy?: Partial<ProviderRetryPolicy>;
     } = {},
   ): Promise<AgentResult> {
     const maxIterations = opts.maxIterations ?? LIMITS.maxAgentIterations;
+    // Mid-stream step recovery: at most 2 re-issues of a step whose
+    // stream dropped after partial output, standard provider backoff.
+    const stepRecoveryPolicy: ProviderRetryPolicy = {
+      ...DEFAULT_PROVIDER_RETRY,
+      maxRetries: 2,
+      ...opts.stepRetryPolicy,
+    };
+    const stepRecoverySleep = stepRecoveryPolicy.sleep ?? sleepForRetry;
     const mode: AgentMode = opts.mode ?? this.ctx.mode ?? "build";
     // Wire the run's cancellation signal and mode into the tool context
     // so long-running tools (run_command) can honour cancellation.
@@ -418,31 +458,75 @@ export class Agent {
       };
       // Streaming when the adapter supports it: text deltas are
       // forwarded as events; the assembled response is identical in
-      // shape to a non-streamed completion.
-      const callProvider = () =>
-        this.provider.completeStreaming
+      // shape to a non-streamed completion. `streamedText` records
+      // whether THIS attempt produced any text — it is what separates
+      // a pre-output failure (the provider layer already retried those
+      // before giving up) from a mid-stream one (recovered below).
+      let streamedText = false;
+      const callProvider = () => {
+        streamedText = false;
+        return this.provider.completeStreaming
           ? this.provider.completeStreaming(completionReq, opts.signal, (delta) => {
+              streamedText = true;
               opts.onEvent?.({ type: "text_delta", message: delta });
             })
           : this.provider.complete(completionReq, opts.signal);
+      };
       let response: Awaited<ReturnType<typeof callProvider>> | undefined;
       let providerFailure: ForgeError | undefined;
-      try {
-        response = await callProvider();
-      } catch (err) {
-        const fe = toForgeError(err);
-        // Context-overflow recovery: compact once and retry this step
-        // with the smaller context. Any other error — or a second
-        // failure — ends the run exactly as before.
-        if (isContextOverflowError(fe) && (await tryCompact())) {
-          completionReq.messages = messages;
-          try {
-            response = await callProvider();
-          } catch (err2) {
-            providerFailure = toForgeError(err2);
+      let overflowRetried = false;
+      let stepRecoveries = 0;
+      for (;;) {
+        try {
+          response = await callProvider();
+          break;
+        } catch (err) {
+          const fe = toForgeError(err);
+          // Context-overflow recovery: compact once and retry this step
+          // with the smaller context.
+          if (!overflowRetried && isContextOverflowError(fe) && (await tryCompact())) {
+            overflowRetried = true;
+            completionReq.messages = messages;
+            continue;
           }
-        } else {
+          // Mid-stream step recovery: the stream produced partial text
+          // and then dropped (timeout, network cut, provider 5xx). The
+          // provider layer cannot retry at that point — it must never
+          // re-emit text the user already saw — but the STEP can: the
+          // failed attempt never touched `messages` (assistant output
+          // is appended only from a completed response, tool calls run
+          // only after one, and persistence happens at step
+          // boundaries), so re-issuing the identical request is exact
+          // and nothing is duplicated. The step_retry event tells
+          // clients to discard the partial bubble and shows the user a
+          // notice. Failures with NO streamed text are not retried
+          // here: the provider layer already exhausted its own
+          // retries on those before surfacing them.
+          if (
+            streamedText &&
+            stepRecoveries < stepRecoveryPolicy.maxRetries &&
+            isRetryableProviderError(fe)
+          ) {
+            stepRecoveries++;
+            opts.onEvent?.({
+              type: "step_retry",
+              message:
+                `The model's stream dropped mid-response — retrying this step ` +
+                `(${stepRecoveries} of ${stepRecoveryPolicy.maxRetries}).`,
+            });
+            try {
+              await stepRecoverySleep(
+                retryDelayMs(stepRecoveries, fe, stepRecoveryPolicy),
+                opts.signal,
+              );
+            } catch (sleepErr) {
+              providerFailure = toForgeError(sleepErr);
+              break;
+            }
+            continue;
+          }
           providerFailure = fe;
+          break;
         }
       }
       if (!response) {

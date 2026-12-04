@@ -62,6 +62,15 @@ export function retryDelayMs(
   return jittered;
 }
 
+/**
+ * Abort-aware sleep, shared with the agent loop's mid-stream step
+ * recovery (agent.ts) so a user Stop during a recovery backoff cancels
+ * the run immediately instead of sleeping through it.
+ */
+export function sleepForRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  return defaultSleep(ms, signal);
+}
+
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {

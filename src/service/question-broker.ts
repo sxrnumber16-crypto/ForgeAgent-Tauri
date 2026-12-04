@@ -31,10 +31,20 @@ export class QuestionBroker {
   readonly handler: AskUserHandler = (req) => this.request(req);
 
   request(req: AskUserRequest): Promise<string | null> {
-    if (!this.emitFn) return Promise.resolve(null);
-    const emit = this.emitFn;
+    return this.ask(req).answer;
+  }
+
+  /**
+   * request() with the question id exposed: a host that raises its OWN
+   * question (the service's Plan→Build handover) needs the id to
+   * identify or cancel exactly that question later — e.g. when the
+   * user switches modes manually and the question goes stale.
+   */
+  ask(req: AskUserRequest): { questionId: string; answer: Promise<string | null> } {
     const questionId = randomUUID();
-    return new Promise<string | null>((resolve) => {
+    if (!this.emitFn) return { questionId, answer: Promise.resolve(null) };
+    const emit = this.emitFn;
+    const answer = new Promise<string | null>((resolve) => {
       const push: QuestionRequestPush = {
         questionId,
         question: req.question,
@@ -49,6 +59,7 @@ export class QuestionBroker {
         resolve(null);
       }
     });
+    return { questionId, answer };
   }
 
   /** The questions currently waiting for an answer (v1.1/Tauri) —

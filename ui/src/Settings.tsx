@@ -17,6 +17,7 @@ import type {
   WorktreeData,
 } from "../../src/service/api-types";
 import { Logo } from "./App";
+import { WindowControls } from "./WindowControls";
 import {
   ACCENTS,
   applyClientPrefs,
@@ -532,7 +533,14 @@ export default function Settings(props: {
   const worktreeRecents = createMemo(() => recents().filter((r) => r.root.includes("-wt-")));
 
   return (
-    <div class="h-full flex">
+    <div class="h-full flex relative">
+      {/* Title-bar band: the window has no native decorations, so the
+          empty top pad (46px, already in the layout) doubles as the
+          drag region, with the window controls at the far right. */}
+      <div class="absolute inset-x-0 top-0 h-[46px]" data-tauri-drag-region />
+      <div class="absolute top-0 right-0 z-10">
+        <WindowControls />
+      </div>
       {/* Nav */}
       <aside class="w-64 shrink-0 flex flex-col px-3 pt-[46px] pb-5 min-h-0">
         <button

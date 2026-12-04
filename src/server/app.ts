@@ -90,6 +90,7 @@ function rpcTable(service: ForgeService): Record<string, ServiceMethod> {
     "sessions:messages": (raw) => service.sessionMessages(raw),
     "sessions:status": noArg(() => service.sessionsStatus()),
     "sessions:new": noArg(() => service.newSession()),
+    "sessions:delete": (raw) => service.deleteSession(raw),
     "sessions:export": (raw) => service.exportSession(raw),
     "history:clear": noArg(() => service.clearHistory()),
     "audit:list": (raw) => service.listAudit(raw),

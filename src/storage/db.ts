@@ -293,6 +293,24 @@ export class ForgeStore {
   }
 
   /**
+   * Permanently deletes a session: its row, stored transcript, event
+   * log, and checkpoint index rows. Audit events are NOT deleted —
+   * they are the app-level trail (history:clear wipes those) and a
+   * deletion is itself audited by the caller. Returns false when no
+   * such session exists.
+   */
+  deleteSession(id: string): boolean {
+    const tx = this.db.transaction(() => {
+      this.db.prepare("DELETE FROM session_messages WHERE session_id = ?").run(id);
+      this.db.prepare("DELETE FROM session_events WHERE session_id = ?").run(id);
+      this.db.prepare("DELETE FROM checkpoints WHERE session_id = ?").run(id);
+      const res = this.db.prepare("DELETE FROM sessions WHERE id = ?").run(id);
+      return res.changes > 0;
+    });
+    return tx();
+  }
+
+  /**
    * Persists a session's conversation (v1.4), replacing any previous
    * copy. Bounded: at most LIMITS.maxStoredSessionMessages messages,
    * each content capped at LIMITS.maxStoredMessageChars; system

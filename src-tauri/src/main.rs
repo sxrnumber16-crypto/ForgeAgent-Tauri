@@ -86,6 +86,12 @@ fn main() {
                                             WebviewUrl::External(parsed),
                                         )
                                         .title("ForgeAgent")
+                                        // Custom integrated title bar
+                                        // (OpenCode-style): no native
+                                        // decorations — the app's own
+                                        // top strip carries the drag
+                                        // region and window controls.
+                                        .decorations(false)
                                         .inner_size(1280.0, 820.0)
                                         .min_inner_size(900.0, 600.0)
                                         .build();

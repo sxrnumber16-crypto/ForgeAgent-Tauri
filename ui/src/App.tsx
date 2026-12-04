@@ -4,6 +4,7 @@ import type {
   AgentDonePush,
   AppInfo,
   ApprovalRequestPush,
+  DeleteSessionData,
   IpcSessionInfo,
   RecentWorkspace,
   ResumeData,
@@ -16,6 +17,7 @@ import Workspace from "./Workspace";
 import Settings from "./Settings";
 import { applyClientPrefs, Avatar, getPref, Icon, PREF_KEYS } from "./ui";
 import { isTauri, pickDirectory } from "./tauri";
+import { WindowControls } from "./WindowControls";
 
 export type View = "home" | "workspace" | "settings";
 
@@ -37,6 +39,10 @@ function Home(props: {
   onOpen: (path: string) => Promise<void>;
   onResume: (sessionId: string) => Promise<void>;
   onSettings: () => void;
+  /** Fired after a session is deleted from the Recent list, so the
+   * app shell can re-point a mounted workspace view when the deleted
+   * session was its live one. */
+  onSessionDeleted?: (data: DeleteSessionData) => void;
 }) {
   const [recents, setRecents] = createSignal<RecentWorkspace[]>([]);
   const [sessions, setSessions] = createSignal<IpcSessionInfo[]>([]);
@@ -47,6 +53,22 @@ function Home(props: {
   const [selected, setSelected] = createSignal<string | null>(null);
   const [query, setQuery] = createSignal("");
   const [helpOpen, setHelpOpen] = createSignal(false);
+  const [deleteArmId, setDeleteArmId] = createSignal<string | null>(null);
+
+  /** Permanently delete a session from the Recent list (two-step
+   * armed button in the row). The server stops an active run in the
+   * session first; the shell is notified so a mounted workspace view
+   * of that session can be re-pointed at its fresh successor. */
+  const doDeleteSession = async (id: string) => {
+    setDeleteArmId(null);
+    try {
+      const data = await rpc<DeleteSessionData>("sessions:delete", { id });
+      await load();
+      props.onSessionDeleted?.(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
   let pathInputRef: HTMLInputElement | undefined;
 
   const load = async () => {
@@ -111,35 +133,46 @@ function Home(props: {
 
   return (
     <div class="h-full flex flex-col">
-      {/* Top bar */}
-      <header class="flex items-center gap-1.5 px-3 h-11 border-b border-line-soft shrink-0">
+      {/* Integrated title bar (same strip as the workspace view):
+          ☰, the Home grid in its active pill, +, a draggable middle,
+          then the quiet version note, Settings gear, and — under
+          Tauri only — the window controls. */}
+      <header
+        class="flex items-center gap-1 pl-2 h-10 border-b border-line-soft shrink-0"
+        data-tauri-drag-region
+      >
         <button
-          class="p-1.5 rounded-md text-ink-400 hover:bg-ink-800 hover:text-ink-100"
+          class="p-1.5 rounded-md text-ink-400 hover:bg-ink-800 hover:text-ink-100 transition-colors"
           title="All projects"
           onClick={() => setSelected(null)}
         >
-          <Icon name="menu" size={17} />
+          <Icon name="menu" size={16} />
         </button>
-        <span class="flex items-center justify-center w-7 h-7 rounded-lg bg-ink-800">
-          <Logo size={18} />
+        <span
+          class="flex items-center justify-center w-7 h-7 rounded-lg bg-ink-800 text-ink-100"
+          title="Home"
+        >
+          <Icon name="grid" size={16} />
         </span>
         <button
-          class="p-1.5 rounded-md text-ink-400 hover:bg-ink-800 hover:text-ink-100"
+          class="p-1.5 rounded-md text-ink-400 hover:bg-ink-800 hover:text-ink-100 transition-colors"
           title="Open a project folder"
           onClick={addProject}
         >
-          <Icon name="plus" size={17} />
+          <Icon name="plus" size={16} />
         </button>
-        <div class="flex-1" />
+        <div class="flex-1 self-stretch" data-tauri-drag-region />
         <Show when={props.appInfo}>
           <span class="text-xs text-ink-600 mr-1">ForgeAgent v{props.appInfo?.version}</span>
         </Show>
         <button
-          class="px-2.5 py-1.5 rounded-md text-[13px] text-ink-300 hover:bg-ink-800 hover:text-ink-100"
+          class="p-1.5 rounded-md text-ink-400 hover:bg-ink-800 hover:text-ink-100 transition-colors"
+          title="Settings"
           onClick={props.onSettings}
         >
-          Settings
+          <Icon name="gear" size={16} />
         </button>
+        <WindowControls />
       </header>
 
       <div class="flex-1 overflow-y-auto min-h-0">
@@ -288,7 +321,7 @@ function Home(props: {
                 <For each={visibleSessions()}>
                   {(s) => (
                     <div
-                      class={`flex items-center gap-3 px-2 py-2.5 rounded-md ${
+                      class={`group flex items-center gap-3 px-2 py-2.5 rounded-md ${
                         s.hasMessages ? "cursor-pointer hover:bg-ink-800/60" : ""
                       }`}
                       onClick={() => {
@@ -313,6 +346,44 @@ function Home(props: {
                       <span class="text-xs text-ink-600 shrink-0">
                         {new Date(s.createdAt).toLocaleDateString()}
                       </span>
+                      <Show
+                        when={deleteArmId() === s.id}
+                        fallback={
+                          <button
+                            class="p-1 rounded text-ink-600 hover:text-rose-400 hover:bg-rose-400/10 opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
+                            title="Delete session permanently"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDeleteArmId(s.id);
+                            }}
+                          >
+                            <Icon name="trash" size={13} />
+                          </button>
+                        }
+                      >
+                        <span
+                          class="flex items-center gap-1.5 shrink-0"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <span class="text-[11px] text-rose-400">
+                            {liveStatus().get(s.id)?.status === "running"
+                              ? "Stop run & delete?"
+                              : "Delete permanently?"}
+                          </span>
+                          <button
+                            class="px-2 py-0.5 rounded bg-rose-400/15 hover:bg-rose-400/25 text-rose-400 text-[11px] font-medium"
+                            onClick={() => void doDeleteSession(s.id)}
+                          >
+                            Delete
+                          </button>
+                          <button
+                            class="px-2 py-0.5 rounded bg-ink-800 hover:bg-ink-700 text-ink-200 text-[11px]"
+                            onClick={() => setDeleteArmId(null)}
+                          >
+                            Cancel
+                          </button>
+                        </span>
+                      </Show>
                       <Show
                         when={s.hasMessages}
                         fallback={<span class="text-xs text-ink-600 shrink-0">audit only</span>}
@@ -496,6 +567,16 @@ export default function App() {
     setView("workspace");
   };
 
+  /** A session deleted from Home's Recent list: when it was the open
+   * workspace's LIVE session, the server replaced it with a fresh
+   * one — re-point the mounted workspace view at the successor (a
+   * new workspace object remounts it, keyed Show). */
+  const handleSessionDeleted = (data: DeleteSessionData) => {
+    if (!data.wasLive || !data.sessionId) return;
+    const ws = workspace();
+    if (ws) setWorkspace({ ...ws, sessionId: data.sessionId });
+  };
+
   const [settingsPage, setSettingsPage] = createSignal<string | null>(null);
   const openSettings = (page?: string) => {
     if (page) setSettingsPage(page);
@@ -524,6 +605,7 @@ export default function App() {
             onOpen={openWorkspace}
             onResume={resumeSession}
             onSettings={openSettings}
+            onSessionDeleted={handleSessionDeleted}
           />
         </div>
       </div>

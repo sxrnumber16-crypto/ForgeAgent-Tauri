@@ -171,6 +171,10 @@ async function cmdRun(args: string[]): Promise<number> {
         console.error(`[result] ${e.name ?? ""} ${e.ok ? "ok" : "FAILED"}`);
       } else if (e.type === "steering") {
         console.error(`[steering] ${e.message ?? ""}`);
+      } else if (e.type === "step_retry") {
+        // The partial text above was abandoned mid-stream; the step is
+        // being re-issued, so its replacement text follows.
+        console.error(`\n[retry] ${e.message ?? ""}`);
       } else if (e.type === "provider_error") {
         console.error(`[provider error] ${e.message ?? ""}`);
       }

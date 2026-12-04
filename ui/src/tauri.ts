@@ -36,3 +36,35 @@ export async function pickDirectory(title: string): Promise<string | null> {
   });
   return typeof selected === "string" && selected.length > 0 ? selected : null;
 }
+
+/**
+ * Window controls for the custom integrated title bar (the Tauri
+ * window runs with decorations off, OpenCode-style). Null in a plain
+ * browser — the browser's own chrome provides these there, and the
+ * title strip renders without the buttons.
+ */
+export interface WindowControlsApi {
+  minimize(): Promise<void>;
+  toggleMaximize(): Promise<void>;
+  close(): Promise<void>;
+  isMaximized(): Promise<boolean>;
+  /** Subscribe to maximize changes (resize events); resolves with
+   * an unsubscribe function. */
+  onMaximizedChange(cb: (maximized: boolean) => void): Promise<() => void>;
+}
+
+export async function windowControls(): Promise<WindowControlsApi | null> {
+  if (!isTauri()) return null;
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  const win = getCurrentWindow();
+  return {
+    minimize: () => win.minimize(),
+    toggleMaximize: () => win.toggleMaximize(),
+    close: () => win.close(),
+    isMaximized: () => win.isMaximized(),
+    onMaximizedChange: (cb) =>
+      win.onResized(() => {
+        void win.isMaximized().then(cb).catch(() => undefined);
+      }),
+  };
+}

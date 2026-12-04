@@ -10,6 +10,7 @@ import {
 import { onPush, onReconnect, rpc } from "./api";
 import { Markdown } from "./Markdown";
 import { Avatar, followUpDefault, Icon, MenuButton } from "./ui";
+import { WindowControls } from "./WindowControls";
 import type {
   AgentMode,
   AgentStatusData,
@@ -28,6 +29,7 @@ import type {
   AgentDonePush,
   QuestionRequestPush,
   QuestionResolvedPush,
+  DeleteSessionData,
   ResumeData,
   RunAttachmentInput,
   SessionLiveStatus,
@@ -39,7 +41,7 @@ import type {
   WorkspaceInfo,
   WorktreeData,
 } from "../../src/service/api-types";
-import { Logo } from "./App";
+
 
 interface PlanItem {
   text: string;
@@ -436,6 +438,10 @@ export default function Workspace(props: {
   const [running, setRunning] = createSignal(false);
   const [activeRunId, setActiveRunId] = createSignal<string | null>(null);
   const [plan, setPlan] = createSignal<PlanItem[]>([]);
+  // Plan card collapse state (owner request): expanded by default so a
+  // running plan is fully visible; the user can fold it to a one-line
+  // summary. Lives as long as this session view does.
+  const [planCollapsed, setPlanCollapsed] = createSignal(false);
   const [approval, setApproval] = createSignal<ApprovalRequestPush | null>(null);
   const [question, setQuestion] = createSignal<QuestionRequestPush | null>(null);
   const [questionText, setQuestionText] = createSignal("");
@@ -451,6 +457,42 @@ export default function Workspace(props: {
   const [tabs, setTabs] = createSignal<IpcSessionInfo[]>([]);
   const [sessionId, setSessionId] = createSignal<string | null>(props.workspace.sessionId ?? null);
   const [liveStatus, setLiveStatus] = createSignal<Map<string, SessionLiveStatus>>(new Map());
+
+  // ---- open-tab strip state (v1.3.2) --------------------------------
+  // The strip shows the workspace's sessions, but a tab can be CLOSED
+  // (× on the tab): closing only hides it here — the session record,
+  // its history and any run in it are server-owned and untouched; the
+  // session reopens from Home/Recent (or the palette) and un-hides.
+  // Closed ids persist per workspace in localStorage (pure-UI state).
+  const closedTabsKey = `fa.closedTabs.${props.workspace.root}`;
+  const readClosedTabs = (): string[] => {
+    try {
+      const v = JSON.parse(localStorage.getItem(closedTabsKey) ?? "[]") as unknown;
+      return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  };
+  const [closedTabs, setClosedTabs] = createSignal<string[]>(readClosedTabs());
+  const writeClosedTabs = (ids: string[]) => {
+    setClosedTabs(ids);
+    try {
+      localStorage.setItem(closedTabsKey, JSON.stringify(ids));
+    } catch {
+      // UI state only; losing it just re-shows closed tabs.
+    }
+  };
+  const hideTab = (id: string) => {
+    if (!closedTabs().includes(id)) writeClosedTabs([...closedTabs(), id]);
+  };
+  const unhideTab = (id: string) => {
+    if (closedTabs().includes(id)) writeClosedTabs(closedTabs().filter((x) => x !== id));
+  };
+  /** Tabs actually shown: every workspace session except closed ones
+   * — the ACTIVE session is always shown (it un-hides on switch). */
+  const visibleTabs = () =>
+    tabs().filter((t) => t.id === sessionId() || !closedTabs().includes(t.id));
+  const [deleteArmed, setDeleteArmed] = createSignal(false);
 
   const [panelOpen, setPanelOpen] = createSignal(true);
   const [panelTab, setPanelTab] = createSignal<"review" | "files" | "activity">("review");
@@ -639,6 +681,27 @@ export default function Workspace(props: {
       });
     } else if (ev.type === "steering") {
       setItems((prev) => [...prev, { id: nid(), kind: "steering", text: ev.message ?? "" }]);
+    } else if (ev.type === "step_retry") {
+      // A stream dropped mid-response and the step is being re-issued.
+      // The partial text was never persisted, so drop the in-progress
+      // bubble it streamed into (the retry streams into a fresh one)
+      // and leave a small system line explaining what happened. Replay
+      // takes the same path, so a re-attached view matches the live one.
+      flushDeltas();
+      setItems((prev) => {
+        const last = prev[prev.length - 1];
+        const base =
+          last && last.kind === "assistant" && last.streaming ? prev.slice(0, -1) : prev;
+        return [
+          ...base,
+          {
+            id: nid(),
+            kind: "note" as const,
+            text: ev.message ?? "Stream dropped mid-response — retrying this step.",
+            tone: "info" as const,
+          },
+        ];
+      });
     } else if (ev.type === "final") {
       flushDeltas();
       const finalText = ev.message ?? "";
@@ -660,6 +723,10 @@ export default function Workspace(props: {
     if (activeRunId() && push.runId !== activeRunId()) return;
     stateEpoch++;
     flushDeltas();
+    // The composer switcher follows the mode the run actually executed
+    // in — after a Plan→Build handover the service flips the session
+    // server-side, and this is where the switcher catches up live.
+    if (push.result.mode) setMode(push.result.mode);
     setRunning(false);
     setActiveRunId(null);
     setApproval(null);
@@ -743,6 +810,18 @@ export default function Workspace(props: {
       if (typeof seq === "number") {
         if (seq <= lastSeq) return;
         lastSeq = seq;
+      }
+      // Adopt a run this view did not start — the Plan→Build handover
+      // executing an approved plan server-side, or a queued follow-up:
+      // its events stream in live, so show it as the active run (with a
+      // working Stop) instead of only catching up on the next attach.
+      // Replay never passes through here, so stale runs cannot adopt.
+      if (channel === "agent:event" && !activeRunId()) {
+        const rid = (payload as { runId?: unknown })?.runId;
+        if (typeof rid === "string" && rid) {
+          setActiveRunId(rid);
+          setRunning(true);
+        }
       }
       applyPush(channel, payload);
     };
@@ -890,6 +969,11 @@ export default function Workspace(props: {
   // Enter approves from the focused button, Esc denies (v1.1).
   createEffect(() => {
     if (approval()) requestAnimationFrame(() => approveBtnRef?.focus());
+  });
+  // The session this view opened with is by definition an open tab.
+  createEffect(() => {
+    const sid = sessionId();
+    if (sid) unhideTab(sid);
   });
   createEffect(() => {
     if (question()) requestAnimationFrame(() => questionInputRef?.focus());
@@ -1101,6 +1185,7 @@ export default function Workspace(props: {
 
   const switchTab = async (id: string) => {
     if (id === sessionId() || running()) return;
+    unhideTab(id);
     try {
       const data = await rpc<ResumeData>("sessions:resume", { id });
       setSessionId(data.session.id);
@@ -1111,6 +1196,56 @@ export default function Workspace(props: {
       // context meter, and — for the live session — any active run.
       await attach();
       void refreshReview();
+    } catch (err) {
+      pushNote(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+
+  /**
+   * Close a tab (×): hide it from the strip ONLY. The session and any
+   * run in it are server-owned and keep going; the session reopens
+   * from Home/Recent with its state intact (re-attach). Closing the
+   * active tab activates a neighbour; closing the last visible tab —
+   * or the active tab mid-run (tab switching is paused during a run)
+   * — goes Home instead.
+   */
+  const closeTab = (id: string) => {
+    const vis = visibleTabs();
+    if (id !== sessionId()) {
+      hideTab(id);
+      return;
+    }
+    const idx = vis.findIndex((t) => t.id === id);
+    const neighbour = vis[idx + 1] ?? vis[idx - 1];
+    hideTab(id);
+    if (neighbour && !running()) void switchTab(neighbour.id);
+    else props.onHome();
+  };
+
+  /**
+   * Permanently delete the CURRENT session (the "…" menu's Delete
+   * action, two-step confirmed in the menu). The server stops an
+   * active run in it first, deletes the record, and opens a fresh
+   * session in its place; here we navigate to a neighbour tab when
+   * one is open, else Home.
+   */
+  const doDeleteSession = async () => {
+    const id = sessionId();
+    setDeleteArmed(false);
+    if (!id) return;
+    try {
+      const vis = visibleTabs();
+      const idx = vis.findIndex((t) => t.id === id);
+      const neighbour = vis[idx + 1] ?? vis[idx - 1];
+      await rpc<DeleteSessionData>("sessions:delete", { id });
+      hideTab(id);
+      // The run (if any) is stopped server-side; settle local state
+      // so the neighbour switch isn't blocked by the stale flag.
+      setRunning(false);
+      setActiveRunId(null);
+      await refreshTabs();
+      if (neighbour) await switchTab(neighbour.id);
+      else props.onHome();
     } catch (err) {
       pushNote(err instanceof Error ? err.message : String(err), "error");
     }
@@ -1610,25 +1745,49 @@ export default function Workspace(props: {
 
   return (
     <div class="h-full flex flex-col">
-      {/* Session tabs along the very top (v1.2) */}
-      <div class="flex items-center gap-1 px-2 h-11 border-b border-line-soft shrink-0">
+      {/* Integrated title bar (v1.3.2): the window runs without native
+          decorations, so this slim strip IS the title bar — ☰ panel
+          toggle, Home grid, session tabs (each closable), a draggable
+          middle (double-click toggles maximize, Tauri-native), the
+          quiet ⌘K / Settings buttons, and — under Tauri only — the
+          window controls at the far right. In a plain browser the
+          strip renders without window controls. */}
+      <div
+        class="flex items-center gap-1 pl-2 h-10 border-b border-line-soft shrink-0"
+        data-tauri-drag-region
+      >
         <button
-          class="flex items-center justify-center w-7 h-7 rounded-lg bg-ink-800 shrink-0"
-          title="Home"
+          class="p-1.5 rounded-md text-ink-400 hover:bg-ink-800 hover:text-ink-100 transition-colors shrink-0"
+          title={panelOpen() ? "Hide side panel" : "Show side panel"}
+          onClick={() => setPanelOpen((v) => !v)}
+        >
+          <Icon name="menu" size={16} />
+        </button>
+        <button
+          class="p-1.5 rounded-md text-ink-400 hover:bg-ink-800 hover:text-ink-100 transition-colors shrink-0"
+          title="Home — all projects"
           onClick={props.onHome}
         >
-          <Logo size={17} />
+          <Icon name="grid" size={16} />
         </button>
-        <div class="flex items-center gap-1 overflow-x-auto min-w-0 flex-1 px-1">
-          <For each={tabs()}>
+        <div
+          class="flex items-center gap-1 overflow-x-auto min-w-0 px-1"
+          data-tauri-drag-region
+        >
+          <For each={visibleTabs()}>
             {(t) => (
-              <button
-                class={`flex items-center gap-2 h-8 px-3 rounded-lg text-[13px] whitespace-nowrap transition-colors ${
+              <div
+                role="button"
+                tabindex={0}
+                class={`group flex items-center gap-2 h-7 pl-2.5 pr-1 rounded-lg text-[13px] whitespace-nowrap cursor-pointer transition-colors ${
                   t.id === sessionId()
                     ? "bg-ink-850 text-ink-100"
                     : "text-ink-400 hover:bg-ink-800/60 hover:text-ink-200"
                 }`}
                 onClick={() => void switchTab(t.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void switchTab(t.id);
+                }}
               >
                 <span class={t.id === sessionId() ? "text-ink-400" : "text-ink-600"}>
                   <Icon name="monitor" size={14} />
@@ -1644,8 +1803,22 @@ export default function Workspace(props: {
                     !
                   </span>
                 </Show>
-                {t.title ?? "Session"}
-              </button>
+                <span class="max-w-[180px] truncate">{t.title ?? "Session"}</span>
+                <span
+                  role="button"
+                  aria-label="Close tab"
+                  title="Close tab — the session and any run in it keep going; reopen it from Home"
+                  class={`p-0.5 rounded text-ink-500 hover:bg-ink-700 hover:text-ink-100 transition-opacity ${
+                    t.id === sessionId() ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+                  }`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeTab(t.id);
+                  }}
+                >
+                  <Icon name="x" size={11} />
+                </span>
+              </div>
             )}
           </For>
           <button
@@ -1656,19 +1829,22 @@ export default function Workspace(props: {
             <Icon name="plus" size={15} />
           </button>
         </div>
+        <div class="flex-1 self-stretch min-w-2" data-tauri-drag-region />
         <button
-          class="h-7 px-2 rounded-md text-xs text-ink-400 hover:bg-ink-800 transition-colors shrink-0"
+          class="h-7 px-2 rounded-md text-[11px] text-ink-500 hover:bg-ink-800 hover:text-ink-200 transition-colors shrink-0"
           title="Command palette (Ctrl+K)"
           onClick={() => setPaletteOpen(true)}
         >
           ⌘K
         </button>
         <button
-          class="h-7 px-2.5 rounded-md text-[13px] text-ink-300 hover:bg-ink-800 hover:text-ink-100 transition-colors shrink-0"
+          class="p-1.5 rounded-md text-ink-400 hover:bg-ink-800 hover:text-ink-100 transition-colors shrink-0"
+          title="Settings"
           onClick={props.onSettings}
         >
-          Settings
+          <Icon name="gear" size={16} />
         </button>
+        <WindowControls />
       </div>
 
       <div class="flex-1 flex min-h-0">
@@ -1689,6 +1865,41 @@ export default function Workspace(props: {
               )}
             >
               {(close) => (
+                <Show
+                  when={!deleteArmed()}
+                  fallback={
+                    <div class="flex flex-col px-3 py-2 w-[248px]">
+                      <div class="text-[13px] font-medium text-ink-100">
+                        Delete this session?
+                      </div>
+                      <div class="text-xs text-ink-400 mt-1 leading-relaxed">
+                        Its conversation and history are removed permanently — this
+                        cannot be undone.
+                        <Show when={running()}>
+                          {" "}
+                          Its active run will be stopped first.
+                        </Show>
+                      </div>
+                      <div class="flex gap-2 mt-3">
+                        <button
+                          class="h-7 px-3 rounded-md bg-rose-400/15 hover:bg-rose-400/25 text-rose-400 text-xs font-medium transition-colors"
+                          onClick={() => {
+                            close();
+                            void doDeleteSession();
+                          }}
+                        >
+                          Delete session
+                        </button>
+                        <button
+                          class="h-7 px-3 rounded-md bg-ink-800 text-ink-200 text-xs hover:bg-ink-700 transition-colors"
+                          onClick={() => setDeleteArmed(false)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  }
+                >
                 <div class="flex flex-col">
                   <button
                     class="fa-menu-item"
@@ -1765,7 +1976,18 @@ export default function Workspace(props: {
                     </span>
                     Export as JSON
                   </button>
+                  <div class="border-t border-line my-1.5" />
+                  <button
+                    class="fa-menu-item !text-rose-400"
+                    onClick={() => setDeleteArmed(true)}
+                  >
+                    <span class="w-4 shrink-0 flex text-rose-400">
+                      <Icon name="trash" size={13} />
+                    </span>
+                    Delete session…
+                  </button>
                 </div>
+                </Show>
               )}
             </MenuButton>
             <div class="flex-1" />
@@ -1922,30 +2144,52 @@ export default function Workspace(props: {
           <Show when={items().length > 0 || plan().length > 0 || approval() || question()}>
             <div class="shrink-0 px-6 pb-4">
               <div class="mx-auto w-full max-w-[840px]">
-                {/* Plan card */}
+                {/* Plan card (collapsible: header chevron folds the list
+                    to a one-line "n/total done" summary) */}
                 <Show when={plan().length > 0}>
                   <div class="mb-2 bg-ink-850 border border-line rounded-lg px-4 py-3">
-                    <div class="text-[11px] font-semibold uppercase tracking-wide text-ink-400 mb-2">Plan</div>
-                    <div class="flex flex-col gap-1.5">
-                      <For each={plan()}>
-                        {(p) => (
-                          <div class="flex items-center gap-2 text-sm">
-                            <span
-                              class={`w-4 h-4 rounded border flex items-center justify-center text-[10px] shrink-0 ${
-                                p.status === "done"
-                                  ? "bg-ember-500 border-ember-500 text-white"
-                                  : p.status === "in_progress"
-                                    ? "border-ember-400 text-ember-400 pulse-dot"
-                                    : "border-ink-600 text-transparent"
-                              }`}
-                            >
-                              ✓
-                            </span>
-                            <span class={p.status === "done" ? "text-ink-400 line-through" : ""}>{p.text}</span>
-                          </div>
-                        )}
-                      </For>
-                    </div>
+                    <button
+                      class="flex w-full items-center gap-2 text-left"
+                      onClick={() => setPlanCollapsed((v) => !v)}
+                      aria-expanded={!planCollapsed()}
+                      title={planCollapsed() ? "Expand plan" : "Collapse plan"}
+                    >
+                      <span class="text-[11px] font-semibold uppercase tracking-wide text-ink-400">Plan</span>
+                      <Show when={planCollapsed()}>
+                        <span class="text-xs text-ink-500">
+                          · {plan().filter((p) => p.status === "done").length}/{plan().length} done
+                        </span>
+                      </Show>
+                      <span class="flex-1" />
+                      <span
+                        class="text-ink-600 shrink-0 flex transition-transform"
+                        style={{ transform: planCollapsed() ? undefined : "rotate(90deg)" }}
+                      >
+                        <Icon name="chevronRight" size={13} />
+                      </span>
+                    </button>
+                    <Show when={!planCollapsed()}>
+                      <div class="flex flex-col gap-1.5 mt-2">
+                        <For each={plan()}>
+                          {(p) => (
+                            <div class="flex items-center gap-2 text-sm">
+                              <span
+                                class={`w-4 h-4 rounded border flex items-center justify-center text-[10px] shrink-0 ${
+                                  p.status === "done"
+                                    ? "bg-ember-500 border-ember-500 text-white"
+                                    : p.status === "in_progress"
+                                      ? "border-ember-400 text-ember-400 pulse-dot"
+                                      : "border-ink-600 text-transparent"
+                                }`}
+                              >
+                                ✓
+                              </span>
+                              <span class={p.status === "done" ? "text-ink-400 line-through" : ""}>{p.text}</span>
+                            </div>
+                          )}
+                        </For>
+                      </div>
+                    </Show>
                   </div>
                 </Show>
 

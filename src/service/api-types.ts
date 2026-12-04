@@ -330,11 +330,21 @@ export interface IpcChecksSummary {
 }
 
 export interface IpcAgentEvent {
-  type: "tool_call" | "tool_result" | "final" | "provider_error" | "text_delta" | "steering";
+  type:
+    | "tool_call"
+    | "tool_result"
+    | "final"
+    | "provider_error"
+    | "text_delta"
+    | "steering"
+    | "step_retry";
   name?: string;
   ok?: boolean;
   /** Text payload: the delta chunk (text_delta), the full reply (final),
-   * the injected text (steering), or the error text (provider_error). */
+   * the injected text (steering), the error text (provider_error), or
+   * the recovery notice (step_retry: a mid-stream failure is being
+   * retried; the partial text before it was never persisted and the
+   * in-progress bubble it belonged to should be discarded). */
   message?: string;
   detail?: string;
 }
@@ -635,6 +645,16 @@ export interface ResumeData {
   hasMessages: boolean;
   messages: IpcStoredMessage[];
   mode: AgentMode;
+}
+
+/** Result of permanently deleting a session (sessions:delete). When
+ * the deleted session was the live one, its run was stopped first
+ * (stoppedRun) and a fresh empty session replaced it (sessionId). */
+export interface DeleteSessionData {
+  deleted: boolean;
+  wasLive: boolean;
+  stoppedRun: boolean;
+  sessionId: string | null;
 }
 
 export interface CheckpointData {

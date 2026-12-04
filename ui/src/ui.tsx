@@ -47,6 +47,14 @@ const ICONS: Record<string, () => JSX.Element> = {
       {P("M10.3 20a2 2 0 0 0 3.4 0")}
     </>
   ),
+  minus: () => P("M5 12h14"),
+  square: () => R(6, 6, 12, 12, 1),
+  restore: () => (
+    <>
+      {R(9, 9, 11, 11, 1)}
+      {P("M5 15V6a1 1 0 0 1 1-1h9")}
+    </>
+  ),
   keyboard: () => (
     <>
       {R(2, 6, 20, 12, 2)}
