@@ -32,11 +32,21 @@ export type ErrorCode =
 
 export class ForgeError extends Error {
   readonly code: ErrorCode;
+  /** HTTP status when the error came from a provider HTTP response. */
+  readonly status?: number;
+  /** Provider-requested retry delay (Retry-After), when one was sent. */
+  readonly retryAfterMs?: number;
 
-  constructor(code: ErrorCode, message: string) {
+  constructor(
+    code: ErrorCode,
+    message: string,
+    extra?: { status?: number; retryAfterMs?: number },
+  ) {
     super(message);
     this.name = "ForgeError";
     this.code = code;
+    if (extra?.status !== undefined) this.status = extra.status;
+    if (extra?.retryAfterMs !== undefined) this.retryAfterMs = extra.retryAfterMs;
   }
 }
 

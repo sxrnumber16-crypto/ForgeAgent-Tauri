@@ -58,6 +58,19 @@ export interface CompactionResult {
 }
 
 /**
+ * Heuristic: does this provider error say the context was too long?
+ * Providers phrase it differently ("context_length_exceeded", "input
+ * is too long", "maximum context length", "prompt is too long"…), so
+ * the agent loop matches the message — and only ever reacts by
+ * compacting and retrying ONCE, so a misfire costs one summary call.
+ */
+export function isContextOverflowError(err: { message: string }): boolean {
+  return /context[_\s-]?(length|window|limit)|too many tokens|maximum context|prompt is too long|input is too long/i.test(
+    err.message,
+  );
+}
+
+/**
  * Summarizes the older messages with the active model into ONE summary
  * message. Result shape: [system, summary(user-role note), ...last 6
  * messages verbatim]. Throws (ForgeError) when the provider call fails
@@ -78,6 +91,14 @@ export async function compactMessages(
   }
   const older = rest.slice(0, rest.length - COMPACTION_KEEP_MESSAGES);
   const kept = rest.slice(rest.length - COMPACTION_KEEP_MESSAGES);
+  // Pair safety: the kept tail must not begin with an orphan tool
+  // message — its assistant tool-call message would be summarised
+  // away, and several providers reject a tool message with no
+  // preceding call. Move the split back until the tail starts with a
+  // non-tool message (those messages join the summarised set).
+  while (kept.length > 1 && kept[0]?.role === "tool") {
+    older.push(kept.shift() as ChatMessage);
+  }
   const transcript = older
     .map((m) => `${m.role}${m.name ? ` (${m.name})` : ""}: ${m.content}`)
     .join("\n")

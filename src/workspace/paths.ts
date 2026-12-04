@@ -36,8 +36,28 @@ export function isExcludedDir(name: string): boolean {
 }
 
 function isInside(root: string, target: string): boolean {
-  const rel = relative(root, target);
+  const rel = relative(stripWindowsVerbatimPrefix(root), stripWindowsVerbatimPrefix(target));
   return rel === "" || (!rel.startsWith(".." + sep) && rel !== ".." && !isAbsolute(rel));
+}
+
+/**
+ * Removes the Windows verbatim-path prefix (`\\?\C:\…`, `\\?\UNC\…`).
+ *
+ * Windows canonicalisation produces this prefix in real flows that
+ * reach this app: Rust-side path handling in the desktop shell (the
+ * folder picker's result, `std::fs::canonicalize`) and Node's own
+ * realpath for some path forms. It is poison for containment checks:
+ * `path.relative()` between a prefixed and an unprefixed spelling of
+ * the SAME folder returns an absolute path, so isInside() concluded
+ * "outside" for every file in the selected workspace — the agent
+ * could not read, create, or run anything in it (owner report against
+ * v1.2.1, Windows). Stripping is unconditional: the prefix is a
+ * Windows-only spelling and never begins a real POSIX path.
+ */
+export function stripWindowsVerbatimPrefix(p: string): string {
+  if (p.startsWith("\\\\?\\UNC\\")) return "\\\\" + p.slice(8);
+  if (p.startsWith("\\\\?\\")) return p.slice(4);
+  return p;
 }
 
 export interface ResolvedPath {
@@ -62,7 +82,8 @@ export function lexicalAbsolutePath(root: string, userPath: string): string {
       `Path contains a null byte and was rejected: ${JSON.stringify(userPath)}`,
     );
   }
-  return isAbsolute(userPath) ? resolve(userPath) : resolve(root, userPath);
+  const clean = stripWindowsVerbatimPrefix(userPath);
+  return isAbsolute(clean) ? resolve(clean) : resolve(root, clean);
 }
 
 /** True for the two typed refusals that mean "this path is outside". */
@@ -89,8 +110,10 @@ export function resolveInsideWorkspace(root: string, userPath: string): Resolved
       `Path contains a null byte and was rejected: ${JSON.stringify(userPath)}`,
     );
   }
-  const candidate = isAbsolute(userPath) ? resolve(userPath) : resolve(root, userPath);
-  if (!isInside(root, candidate)) {
+  const cleanRoot = stripWindowsVerbatimPrefix(root);
+  const cleanUser = stripWindowsVerbatimPrefix(userPath);
+  const candidate = isAbsolute(cleanUser) ? resolve(cleanUser) : resolve(cleanRoot, cleanUser);
+  if (!isInside(cleanRoot, candidate)) {
     throw new ForgeError(
       "PATH_ESCAPE",
       `Path "${userPath}" resolves outside the workspace and was rejected.`,
@@ -98,16 +121,16 @@ export function resolveInsideWorkspace(root: string, userPath: string): Resolved
   }
   // Normalise to forward slashes so tool results and audit records are
   // identical on Windows and POSIX (Windows `relative()` yields backslashes).
-  const rel = relative(root, candidate).split(sep).join("/");
+  const rel = relative(cleanRoot, candidate).split(sep).join("/");
 
   let realTarget: string;
   try {
-    realTarget = realpathSync(candidate);
+    realTarget = stripWindowsVerbatimPrefix(realpathSync(candidate));
   } catch {
     // Target does not exist yet (new file): canonicalise its parent instead.
     try {
-      const realParent = realpathSync(dirname(candidate));
-      if (!isInside(root, realParent)) {
+      const realParent = stripWindowsVerbatimPrefix(realpathSync(dirname(candidate)));
+      if (!isInside(cleanRoot, realParent)) {
         throw new ForgeError(
           "SYMLINK_ESCAPE",
           `Path "${userPath}" leads outside the workspace through a symlink and was rejected.`,
@@ -121,7 +144,7 @@ export function resolveInsideWorkspace(root: string, userPath: string): Resolved
       realTarget = candidate;
     }
   }
-  if (!isInside(root, realTarget)) {
+  if (!isInside(cleanRoot, realTarget)) {
     throw new ForgeError(
       "SYMLINK_ESCAPE",
       `Path "${userPath}" leads outside the workspace through a symlink and was rejected.`,

@@ -1,5 +1,6 @@
 import { ForgeError } from "../shared/errors.js";
 import { LIMITS } from "../shared/limits.js";
+import { parseRetryAfterMs, withProviderRetry, type ProviderRetryPolicy } from "./retry.js";
 import {
   isLocalBaseUrl,
   type CompletionRequest,
@@ -16,6 +17,8 @@ export interface OpenAICompatibleOptions {
   timeoutMs?: number;
   /** Injectable for tests; defaults to the global fetch. */
   fetchFn?: typeof fetch;
+  /** Retry policy overrides (transient-failure backoff); see retry.ts. */
+  retryPolicy?: Partial<ProviderRetryPolicy>;
 }
 
 interface ChatCompletionBody {
@@ -45,6 +48,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
   private readonly apiKey?: string;
   private readonly timeoutMs: number;
   private readonly fetchFn: typeof fetch;
+  private readonly retryPolicy?: Partial<ProviderRetryPolicy>;
 
   constructor(opts: OpenAICompatibleOptions) {
     // Only http(s) endpoints are ever contacted (Milestone 5 adversarial
@@ -69,6 +73,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
     if (opts.apiKey) this.apiKey = opts.apiKey;
     this.timeoutMs = opts.timeoutMs ?? LIMITS.providerTimeoutMs;
     this.fetchFn = opts.fetchFn ?? fetch;
+    if (opts.retryPolicy) this.retryPolicy = opts.retryPolicy;
     this.isLocal = isLocalBaseUrl(this.baseUrl);
   }
 
@@ -190,17 +195,19 @@ export class OpenAICompatibleProvider implements ModelProvider {
     return payload;
   }
 
-  async complete(req: CompletionRequest, signal?: AbortSignal): Promise<CompletionResponse> {
-    if (!this.model) {
-      throw new ForgeError(
-        "PROVIDER_ERROR",
-        "No model id configured. Set FORGEAGENT_MODEL to a model served by the endpoint.",
-      );
-    }
-    const payload = this.buildPayload(req, false);
+  /**
+   * One single chat-completions attempt: resolves with the OK response,
+   * throws a ForgeError otherwise. HTTP failures carry their status and
+   * any Retry-After so the retry layer (retry.ts) can classify them;
+   * the API key is redacted from every message. Retrying lives in the
+   * callers — this helper never loops.
+   */
+  private async fetchOnce(
+    payload: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<Response> {
     const timeout = AbortSignal.timeout(this.timeoutMs);
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-
     let res: Response;
     try {
       res = await this.fetchFn(`${this.baseUrl}/chat/completions`, {
@@ -220,11 +227,28 @@ export class OpenAICompatibleProvider implements ModelProvider {
     }
     if (!res.ok) {
       const bodyText = await res.text().catch(() => "");
+      const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"));
       throw new ForgeError(
         "PROVIDER_ERROR",
         this.redact(`Model endpoint answered HTTP ${res.status}: ${bodyText.slice(0, 500)}`),
+        { status: res.status, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) },
       );
     }
+    return res;
+  }
+
+  async complete(req: CompletionRequest, signal?: AbortSignal): Promise<CompletionResponse> {
+    if (!this.model) {
+      throw new ForgeError(
+        "PROVIDER_ERROR",
+        "No model id configured. Set FORGEAGENT_MODEL to a model served by the endpoint.",
+      );
+    }
+    const payload = this.buildPayload(req, false);
+    const res = await withProviderRetry(() => this.fetchOnce(payload, signal), {
+      ...(signal ? { signal } : {}),
+      ...(this.retryPolicy ? { policy: this.retryPolicy } : {}),
+    });
     let body: ChatCompletionBody;
     try {
       body = (await res.json()) as ChatCompletionBody;
@@ -288,32 +312,33 @@ export class OpenAICompatibleProvider implements ModelProvider {
       );
     }
     const payload = this.buildPayload(req, true);
-    const timeout = AbortSignal.timeout(this.timeoutMs);
-    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    let res: Response;
-    try {
-      res = await this.fetchFn(`${this.baseUrl}/chat/completions`, {
-        method: "POST",
-        headers: this.headers(),
-        body: JSON.stringify(payload),
-        signal: combined,
-      });
-    } catch (err) {
-      if (signal?.aborted) throw new ForgeError("ABORTED", "Provider request was cancelled.");
-      throw new ForgeError(
-        "PROVIDER_UNREACHABLE",
-        this.redact(
-          `Could not reach the model endpoint at ${this.baseUrl}: ${err instanceof Error ? err.message : String(err)}`,
-        ),
-      );
-    }
-    if (!res.ok) {
-      const bodyText = await res.text().catch(() => "");
-      throw new ForgeError(
-        "PROVIDER_ERROR",
-        this.redact(`Model endpoint answered HTTP ${res.status}: ${bodyText.slice(0, 500)}`),
-      );
-    }
+    // Retry safety: once a text delta has been handed to the caller the
+    // attempt must never restart (the user would see the text twice),
+    // so retries are vetoed from that point on. Failures before the
+    // first delta — connect errors, retryable statuses, a stream that
+    // dies before producing anything — retry per the policy.
+    let emitted = false;
+    return withProviderRetry(
+      () =>
+        this.streamAttempt(payload, signal, (delta) => {
+          emitted = true;
+          onTextDelta(delta);
+        }),
+      {
+        ...(signal ? { signal } : {}),
+        ...(this.retryPolicy ? { policy: this.retryPolicy } : {}),
+        canRetry: () => !emitted,
+      },
+    );
+  }
+
+  /** One streaming attempt; retrying is completeStreaming's job. */
+  private async streamAttempt(
+    payload: Record<string, unknown>,
+    signal: AbortSignal | undefined,
+    onTextDelta: (delta: string) => void,
+  ): Promise<CompletionResponse> {
+    const res = await this.fetchOnce(payload, signal);
     const contentType = res.headers.get("content-type") ?? "";
     if (!res.body || !contentType.includes("text/event-stream")) {
       // Non-streaming answer: parse it exactly like complete() would.
@@ -437,8 +462,10 @@ export class OpenAICompatibleProvider implements ModelProvider {
       if (tail.startsWith("data:")) handleData(tail.slice(5).trim());
     } catch (err) {
       if (signal?.aborted) throw new ForgeError("ABORTED", "Provider request was cancelled.");
+      // A dropped stream is a transport failure: retryable while no
+      // delta was emitted (completeStreaming's canRetry enforces that).
       throw new ForgeError(
-        "PROVIDER_ERROR",
+        "PROVIDER_UNREACHABLE",
         this.redact(
           `Streaming response failed: ${err instanceof Error ? err.message : String(err)}`,
         ),

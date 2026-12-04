@@ -6,6 +6,7 @@ import { LIMITS } from "../shared/limits.js";
 import { unifiedDiff } from "../workspace/diff.js";
 import { isEscapeError, isSecretPath } from "../workspace/paths.js";
 import { requestOutsideAccess } from "./outside-access.js";
+import { applyEditMatch, editMissHint, findEditMatches } from "./edit-match.js";
 import { hashContent } from "./proposals.js";
 import type { Tool } from "./types.js";
 
@@ -37,7 +38,7 @@ type Input = z.infer<typeof schema>;
 export const proposeFileEditTool: Tool<Input, unknown> = {
   name: "propose_file_edit",
   description:
-    "Propose an edit to a file (full new content, or one unique find-and-replace). Returns a proposal id and the unified diff. Writes nothing. A path outside the workspace asks the user for an outside-access approval first.",
+    "Propose an edit to a file (full new content, or one unique find-and-replace). Returns a proposal id and the unified diff. Writes nothing. Replace matching tolerates CRLF/LF differences, typographic quote/dash variants, and trailing-whitespace drift; a miss returns the closest lines as a hint. A path outside the workspace asks the user for an outside-access approval first.",
   risk: "read",
   schema,
   parameters: {
@@ -111,17 +112,36 @@ export const proposeFileEditTool: Tool<Input, unknown> = {
           `Cannot use replace on a file that does not exist: ${rel}`,
         );
       }
-      const occurrences = before.split(rep.oldText).length - 1;
-      if (occurrences === 0) {
-        throw new ForgeError("NOT_FOUND", `oldText was not found in ${rel}.`);
-      }
-      if (occurrences > 1) {
+      if (rep.oldText === rep.newText) {
         throw new ForgeError(
           "INVALID_INPUT",
-          `oldText occurs ${occurrences} times in ${rel}; it must be unique for a safe replace.`,
+          "oldText and newText are identical; there is nothing to change.",
         );
       }
-      after = before.replace(rep.oldText, rep.newText);
+      // Tiered matching (edit-match.ts): exact, then typographic-
+      // normalised, then per-line trailing-whitespace-insensitive —
+      // over an LF view, so CRLF files match LF oldText and the result
+      // preserves the file's line endings.
+      const found = findEditMatches(before, rep.oldText);
+      if (found.matches.length === 0) {
+        const hint = editMissHint(before, rep.oldText, rep.newText);
+        throw new ForgeError(
+          "NOT_FOUND",
+          `oldText was not found in ${rel}. It must match the file content, including indentation.` +
+            (hint ? `\n\n${hint}` : ""),
+        );
+      }
+      if (found.matches.length > 1) {
+        throw new ForgeError(
+          "INVALID_INPUT",
+          `oldText occurs ${found.matches.length} times in ${rel}; it must be unique for a safe replace. Add more surrounding context to make it unique.`,
+        );
+      }
+      after = applyEditMatch(
+        before,
+        found.matches[0] as { start: number; end: number },
+        rep.newText,
+      );
     }
 
     const d = unifiedDiff(rel, before, after);

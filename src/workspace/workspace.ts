@@ -2,7 +2,12 @@ import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { ForgeError } from "../shared/errors.js";
 import { LIMITS } from "../shared/limits.js";
-import { isExcludedDir, isSecretPath, resolveInsideWorkspace } from "./paths.js";
+import {
+  isExcludedDir,
+  isSecretPath,
+  resolveInsideWorkspace,
+  stripWindowsVerbatimPrefix,
+} from "./paths.js";
 
 export interface FileEntry {
   path: string;
@@ -75,7 +80,11 @@ export class Workspace {
   static async open(dir: string): Promise<Workspace> {
     let real: string;
     try {
-      real = await realpath(dir);
+      // Strip any Windows verbatim prefix coming in (folder picker /
+      // shell side) and any the OS canonicalisation adds back, so the
+      // stored root is one consistent spelling — see paths.ts for why
+      // a surviving prefix breaks every containment check downstream.
+      real = stripWindowsVerbatimPrefix(await realpath(stripWindowsVerbatimPrefix(dir)));
     } catch {
       throw new ForgeError("WORKSPACE_ERROR", `Workspace folder does not exist: ${dir}`);
     }
@@ -240,7 +249,7 @@ export class Workspace {
 
   /** Workspace-relative path for an absolute path already proven inside. */
   relative(abs: string): string {
-    return relative(this.root, abs).split(sep).join("/");
+    return relative(this.root, stripWindowsVerbatimPrefix(abs)).split(sep).join("/");
   }
 
   /**

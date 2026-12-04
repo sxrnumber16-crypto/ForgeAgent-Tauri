@@ -10,6 +10,17 @@ popover-menu metrics — from the OpenCode desktop app
 ForgeAgent's own code, server, and branding are its own; no OpenCode
 name, logo, or trademark is used.
 
+Core behaviours studied from OpenCode's core and re-implemented in
+ForgeAgent's own code (see CORE_STUDY.md): the provider retry policy
+shape (retryable-status classification, exponential backoff honouring
+Retry-After) in `src/providers/retry.ts`, and the edit tool's tiered
+matching strategy — typographic normalisation, LF-view matching with
+line-ending preservation, and the whitespace-insensitive "closest
+lines" miss hint — in `src/tools/edit-match.ts`. The normalisation
+character set and hint approach in edit-match.ts are closely adapted
+from OpenCode's edit tool and are covered by the same MIT License
+below.
+
 MIT License
 
 Copyright (c) 2025 opencode

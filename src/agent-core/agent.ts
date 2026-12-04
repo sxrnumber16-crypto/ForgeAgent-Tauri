@@ -8,6 +8,7 @@ import {
   compactMessages,
   contextPercent,
   estimateMessagesTokens,
+  isContextOverflowError,
   shouldCompact,
   type ContextInfo,
 } from "./context.js";
@@ -64,6 +65,41 @@ function boundedJson(value: unknown, maxChars: number): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Character budget for one tool result fed back to the model. */
+export const MAX_TOOL_RESULT_CHARS = 8000;
+
+/**
+ * Bounds a tool result for the model WITHOUT the old blunt byte slice
+ * (which cut mid-string, silently — the model could not tell content
+ * was missing, and the tail, where errors live, was lost). Oversized
+ * string fields are head+tail truncated with an explicit marker and
+ * the envelope (ok / error / small fields) is preserved, so the JSON
+ * stays parseable and the truncation is visible to the model.
+ */
+export function boundToolResultContent(result: ToolResult): string {
+  const full = JSON.stringify(result);
+  if (full.length <= MAX_TOOL_RESULT_CHARS) return full;
+  const boundValue = (value: unknown): unknown => {
+    if (typeof value === "string" && value.length > 2000) {
+      const head = value.slice(0, 1200);
+      const tail = value.slice(-600);
+      return `${head}\n…[truncated ${value.length - 1800} chars]…\n${tail}`;
+    }
+    if (Array.isArray(value)) return value.map(boundValue);
+    if (value !== null && typeof value === "object") {
+      return Object.fromEntries(
+        Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, boundValue(v)]),
+      );
+    }
+    return value;
+  };
+  const bounded = JSON.stringify(boundValue(result));
+  // Pathological shape (many medium fields): last-resort hard cap.
+  return bounded.length <= MAX_TOOL_RESULT_CHARS
+    ? bounded
+    : bounded.slice(0, MAX_TOOL_RESULT_CHARS);
 }
 
 export interface AgentResult {
@@ -264,11 +300,13 @@ export class Agent {
         ...(resolved.images.length > 0 ? { images: resolved.images } : {}),
       },
     ];
-    // Auto-compaction (v1.3): at the START of a run, when the estimated
-    // usage crosses 85% of the window, older turns are summarized into
-    // one message. A failed summarization never blocks the run: it is
-    // recorded, flagged on the result, and the run proceeds uncompacted.
-    if (shouldCompact(messages, contextWindow)) {
+    // Compaction (v1.3, hardened in the core-study pass): summarise the
+    // older turns into one message. A failed summarisation never blocks
+    // the run: it is recorded, flagged on the result, and the run
+    // proceeds uncompacted. Used at run start, at step boundaries when
+    // a long run outgrows the window mid-flight, and as recovery when
+    // the provider rejects a call as context-overflow.
+    const tryCompact = async (): Promise<boolean> => {
       try {
         const compacted = await compactMessages(this.provider, messages, opts.signal);
         messages = compacted.messages;
@@ -279,6 +317,8 @@ export class Agent {
           summary: "Session context compacted: older turns replaced by a model summary.",
           ok: true,
         });
+        opts.onStep?.(messages);
+        return true;
       } catch (err) {
         context.compactionFailed = true;
         const fe = toForgeError(err);
@@ -288,7 +328,11 @@ export class Agent {
           summary: `Context compaction failed (${fe.code}): ${fe.message}`,
           ok: false,
         });
+        return false;
       }
+    };
+    if (shouldCompact(messages, contextWindow)) {
+      await tryCompact();
     }
     // The run's starting state (post-compaction history + the new user
     // message) is persistable from this moment on.
@@ -356,30 +400,53 @@ export class Agent {
           opts.onEvent?.({ type: "steering", message: steerText });
         }
       }
+      // Mid-run compaction: a long run can outgrow the window between
+      // iterations even when it started small. Compact at the step
+      // boundary instead of dying on the provider's length error.
+      if (shouldCompact(messages, contextWindow)) {
+        await tryCompact();
+      }
       iterations++;
-      let response;
-      try {
-        const completionReq = {
-          messages,
-          // Plan mode (v1.4): only the read-only tool set is even
-          // offered; the dispatch below refuses anything else too,
-          // in case a provider echoes a call that was not offered.
-          tools:
-            mode === "plan"
-              ? toolDefinitions().filter((t) => isPlanModeAllowed(t.name))
-              : buildDefs,
-          ...(opts.effort ? { effort: opts.effort } : {}),
-        };
-        // Streaming when the adapter supports it: text deltas are
-        // forwarded as events; the assembled response is identical in
-        // shape to a non-streamed completion.
-        response = this.provider.completeStreaming
-          ? await this.provider.completeStreaming(completionReq, opts.signal, (delta) => {
+      const completionReq = {
+        messages,
+        // Plan mode (v1.4): only the read-only tool set is even
+        // offered; the dispatch below refuses anything else too,
+        // in case a provider echoes a call that was not offered.
+        tools:
+          mode === "plan" ? toolDefinitions().filter((t) => isPlanModeAllowed(t.name)) : buildDefs,
+        ...(opts.effort ? { effort: opts.effort } : {}),
+      };
+      // Streaming when the adapter supports it: text deltas are
+      // forwarded as events; the assembled response is identical in
+      // shape to a non-streamed completion.
+      const callProvider = () =>
+        this.provider.completeStreaming
+          ? this.provider.completeStreaming(completionReq, opts.signal, (delta) => {
               opts.onEvent?.({ type: "text_delta", message: delta });
             })
-          : await this.provider.complete(completionReq, opts.signal);
+          : this.provider.complete(completionReq, opts.signal);
+      let response: Awaited<ReturnType<typeof callProvider>> | undefined;
+      let providerFailure: ForgeError | undefined;
+      try {
+        response = await callProvider();
       } catch (err) {
         const fe = toForgeError(err);
+        // Context-overflow recovery: compact once and retry this step
+        // with the smaller context. Any other error — or a second
+        // failure — ends the run exactly as before.
+        if (isContextOverflowError(fe) && (await tryCompact())) {
+          completionReq.messages = messages;
+          try {
+            response = await callProvider();
+          } catch (err2) {
+            providerFailure = toForgeError(err2);
+          }
+        } else {
+          providerFailure = fe;
+        }
+      }
+      if (!response) {
+        const fe = providerFailure as ForgeError;
         opts.onEvent?.({ type: "provider_error", message: fe.message });
         return done({
           finalText: `Provider error (${fe.code}): ${fe.message}`,
@@ -468,7 +535,7 @@ export class Agent {
           role: "tool",
           toolCallId: call.id,
           name: call.name,
-          content: JSON.stringify(result).slice(0, 8000),
+          content: boundToolResultContent(result),
         });
 
         if (call.name === "ask_user" && !result.ok && result.error.code === "ASK_CANCELLED") {
