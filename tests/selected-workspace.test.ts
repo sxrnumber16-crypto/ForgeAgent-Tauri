@@ -135,10 +135,15 @@ describe("selected workspace chain (v1.2.1 owner-report regression)", () => {
       expect(readFileSync(helloPath, "utf8")).toBe("hello\n");
 
       // And the command executed with the selected folder as its cwd:
-      // the persisted transcript's run_command result reports it.
+      // the persisted transcript's run_command result reports it. Compare
+      // path-spelling-agnostically: on Windows the shell is Git Bash, whose
+      // pwd prints the MSYS form (/c/Users/…) of the same directory.
       const detail = await service.sessionMessages({});
       const toolMsg = detail.messages.find((m) => m.role === "tool" && m.name === "run_command");
-      expect(toolMsg?.content).toContain(ws.root);
+      const content = (toolMsg?.content ?? "").replace(/\\/g, "/");
+      const winRoot = ws.root.replace(/\\/g, "/");
+      const msysRoot = winRoot.replace(/^([A-Za-z]):\//, (_m, d: string) => `/${d.toLowerCase()}/`);
+      expect(content.includes(winRoot) || content.includes(msysRoot)).toBe(true);
     } finally {
       service.shutdown();
       store.close();
